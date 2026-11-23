@@ -3,11 +3,11 @@
 
 #include "ReShade.fxh"
 
-uniform int cMode <
+uniform int cTechnique <
     ui_type = "combo";
     ui_items = "Color\0Hybrid\0Depth\0";
-    ui_label = "Mode";
-    ui_tooltip = "Color blends all sharp edges across 3D contours, aliasing and surface detail.\nHybrid keeps full strength on 3D contours and half strength on surface detail.\nDepth limits blending to 3D contours.\nHybrid and Depth require the Generic Depth add-on.";
+    ui_label = "Technique";
+    ui_tooltip = "Color blends both 3D contours and surface detail.\nHybrid keeps full strength on 3D contours and half strength on surface detail.\nDepth limits blending to 3D contours.\nHybrid and Depth require the Generic Depth add-on. Use DisplayDepth to verify depth alignment if Depth has no effect.";
 > = 0;
 
 uniform float cAmount <
@@ -16,39 +16,28 @@ uniform float cAmount <
     ui_max = 1.00;
     ui_step = 0.05;
     ui_label = "Amount";
-    ui_tooltip = "Sets the blending strength along edges.";
+    ui_tooltip = "Sets edge blending strength.";
 > = 0.50;
 
 uniform float cRadius <
-    ui_category = "Advanced";
-    ui_category_closed = true;
     ui_type = "slider";
     ui_min = 0.00;
     ui_max = 1.00;
     ui_step = 0.05;
     ui_label = "Radius";
-    ui_tooltip = "Sets the stroke length along edges.\nScales with screen height for a consistent stroke width.";
+    ui_tooltip = "Sets the stroke length along edges relative to screen height.";
 > = 0.50;
 
 uniform float cThreshold <
-    ui_category = "Advanced";
-    ui_category_closed = true;
     ui_type = "slider";
     ui_min = 0.00;
     ui_max = 1.00;
     ui_step = 0.05;
     ui_label = "Threshold";
-    ui_tooltip = "Sets the minimum edge contrast that starts blending.\nLower values also blend fine detail and aliasing.";
+    ui_tooltip = "Sets the minimum edge strength to blend.\nLower values include finer detail and aliasing.";
 > = 0.50;
 
-uniform int cDebug <
-    ui_category = "Advanced";
-    ui_category_closed = true;
-    ui_type = "combo";
-    ui_items = "Off\0Edges\0Disparity\0";
-    ui_label = "Debug View";
-    ui_tooltip = "Edges shows the active blending mask.\nDisparity shows depth boundaries to verify depth alignment.\nActive even when Amount is 0.";
-> = 0;
+#define SD_IS_HDR (BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4)
 
 // Target nits for scRGB and HDR10 (ITU-R BT.2408 default)
 #if BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3
@@ -91,18 +80,31 @@ uniform int cDebug <
     #define RESHADE_DEPTH_INPUT_Y_PIXEL_OFFSET 0
 #endif
 
+// Pass targets (full-res RGBA16F):
+//   DepthRaw:  TexB.xy   = (lap1, lap2)
+//   DepthDilH: TexC.xy   = (max1, max2)
+//   Prepass:   TexA.rgba = (uC.rgb, depthW)
+//   Structure: TexB.rgba = (trace, c2, s2, depthW)
+//   Smooth:    TexC.rgba = (wOrient * cos2phi, wOrient * sin2phi, edgeMask, 0)
 texture SD_Sfumato_TexA { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA16F; };
 texture SD_Sfumato_TexB { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA16F; };
 texture SD_Sfumato_TexC { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA16F; };
-sampler sSD_SfumatoA { Texture = SD_Sfumato_TexA; };
-sampler sSD_SfumatoB { Texture = SD_Sfumato_TexB; };
-sampler sSD_SfumatoC { Texture = SD_Sfumato_TexC; };
+sampler sSD_Sfumato_A { Texture = SD_Sfumato_TexA; AddressU = CLAMP; AddressV = CLAMP; };
+sampler sSD_Sfumato_B { Texture = SD_Sfumato_TexB; AddressU = CLAMP; AddressV = CLAMP; };
+sampler sSD_Sfumato_C { Texture = SD_Sfumato_TexC; AddressU = CLAMP; AddressV = CLAMP; };
 sampler sSD_Sfumato_Depth { Texture = ReShade::DepthBufferTex; AddressU = CLAMP; AddressV = CLAMP; MagFilter = POINT; MinFilter = POINT; MipFilter = POINT; };
 
 // IEEE range check scrubs NaN to 0 across D3D, OpenGL and Vulkan
 float SanitizeFinite(float x, float lo, float hi) { return (x >= lo) ? ((x <= hi) ? x : hi) : ((x < lo) ? lo : 0.0); }
 
 float3 SanitizeFinite(float3 x, float lo, float hi) { return float3(SanitizeFinite(x.r, lo, hi), SanitizeFinite(x.g, lo, hi), SanitizeFinite(x.b, lo, hi)); }
+
+float Max3(float3 c) { return max(c.r, max(c.g, c.b)); }
+
+#if SD_IS_HDR
+// Guard 0 avoids log2(0) NaN while keeping zero inputs exact
+float3 SafePow(float3 x, float e) { return x > 0.0 ? pow(max(x, 1e-30), e) : float3(0.0, 0.0, 0.0); }
+#endif
 
 // ITU-R BT.709 and BT.2020 matrices (D65 white point)
 #if BUFFER_COLOR_SPACE == 2
@@ -121,11 +123,15 @@ float3 Bt2020ToBt709(float3 c)
 }
 #endif
 
-#if BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4
-// Guard 0 avoids log2(0) NaN while keeping zero inputs exact
-float3 SafePow(float3 x, float e) { return x > 0.0 ? pow(max(x, 1e-30), e) : 0.0; }
-
+#if SD_IS_HDR
 // Sign-preserving slope-matched sRGB transfer avoids the IEC shadow slope kink
+float3 SrgbToLinear(float3 v)
+{
+    float3 a = abs(v);
+    return (v >= 0.0 ? float3(1.0, 1.0, 1.0) : float3(-1.0, -1.0, -1.0)) * (a <= 0.039285714
+        ? a * (1.0 / 12.9232102)
+        : SafePow((a + 0.055) / 1.055, 2.4));
+}
 
 float3 LinearToSrgb(float3 l)
 {
@@ -135,22 +141,15 @@ float3 LinearToSrgb(float3 l)
         : 1.055 * SafePow(a, 1.0 / 2.4) - 0.055);
 }
 
-float3 SrgbToLinear(float3 v)
-{
-    float3 a = abs(v);
-    return (v >= 0.0 ? float3(1.0, 1.0, 1.0) : float3(-1.0, -1.0, -1.0)) * (a <= 0.039285714
-        ? a * (1.0 / 12.9232102)
-        : SafePow((a + 0.055) / 1.055, 2.4));
-}
-
 // Linear BT.2020 working light normalized to reference white
-float3 ToWorkLinear(float3 c)
+float3 ToLinearWork(float3 c)
 {
 #if BUFFER_COLOR_SPACE == 2   // scRGB
-    return Bt709ToBt2020(c * (80.0 / max(SD_REFERENCE_WHITE, 1.0)));
+    return Bt709ToBt2020(c * (80.0 / max((float)(SD_REFERENCE_WHITE), 1.0)));
 #elif BUFFER_COLOR_SPACE == 3 // HDR10 (PQ)
     float3 p = SafePow(saturate(c), 1.0 / 78.84375);
-    return SafePow(max(p - 0.8359375, 0.0) / max(18.8515625 - 18.6875 * p, 1e-6), 1.0 / 0.1593017578125) * (10000.0 / max(SD_REFERENCE_WHITE, 1.0));
+    float3 lin = SafePow(max(p - 0.8359375, 0.0) / max(18.8515625 - 18.6875 * p, 1e-6), 1.0 / 0.1593017578125);
+    return lin * (10000.0 / max((float)(SD_REFERENCE_WHITE), 1.0));
 #else                         // HLG (0.265 scene light matches BT.2408 reference white)
     float3 e = saturate(c);
     float3 scene = e <= 0.5
@@ -160,17 +159,18 @@ float3 ToWorkLinear(float3 c)
 #endif
 }
 
-float3 FromWorkLinear(float3 l)
+float3 FromLinearWork(float3 l)
 {
 #if BUFFER_COLOR_SPACE == 2   // scRGB
-    return SanitizeFinite(Bt2020ToBt709(l) * (max(SD_REFERENCE_WHITE, 1.0) / 80.0), -65504.0, 65504.0);
+    return SanitizeFinite(Bt2020ToBt709(l) * (max((float)(SD_REFERENCE_WHITE), 1.0) / 80.0), -65504.0, 65504.0);
 #elif BUFFER_COLOR_SPACE == 3 // HDR10 (PQ)
-    float3 bt2020 = saturate(l * (max(SD_REFERENCE_WHITE, 1.0) / 10000.0));
+    float3 bt2020 = saturate(l * (max((float)(SD_REFERENCE_WHITE), 1.0) / 10000.0));
     float3 y = SafePow(bt2020, 0.1593017578125);
     float3 pq = SafePow((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), 78.84375);
-    return bt2020 > 0.0 ? pq : 0.0;
+    // Keep zero exact instead of returning the PQ offset floor
+    return bt2020 > 0.0 ? pq : float3(0.0, 0.0, 0.0);
 #else                         // HLG
-    float3 scene = max(l * 0.265, 0.0);
+    float3 scene = saturate(l * 0.265);
     return scene <= (1.0 / 12.0)
         ? sqrt(3.0 * scene)
         : 0.17883277 * log(max(12.0 * scene - 0.28466892, 1e-7)) + 0.55991073;
@@ -197,29 +197,23 @@ float3 DecompressSignal(float3 u)
 }
 
 // SDR works directly in sRGB signal space without redundant SrgbToLinear/LinearToSrgb round-trips
-float3 EncodeSignal(float3 c)
+float3 ToWorkSignal(float3 c)
 {
     float3 safeRgb = SanitizeFinite(c, -65504.0, 65504.0);
-#if BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4
-    return CompressSignal(LinearToSrgb(ToWorkLinear(safeRgb)));
+#if SD_IS_HDR
+    return CompressSignal(LinearToSrgb(ToLinearWork(safeRgb)));
 #else
     return CompressSignal(safeRgb);
 #endif
 }
 
-float3 DecodeSignal(float3 u)
+float3 FromWorkSignal(float3 u)
 {
-#if BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4
-    return FromWorkLinear(SrgbToLinear(DecompressSignal(u)));
+#if SD_IS_HDR
+    return FromLinearWork(SrgbToLinear(DecompressSignal(u)));
 #else
     return DecompressSignal(u);
 #endif
-}
-
-float3 FetchSignal(int2 pos)
-{
-    int2 p = clamp(pos, int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
-    return EncodeSignal(tex2Dfetch(ReShade::BackBuffer, p).rgb);
 }
 
 // Mirrors ReShade::GetLinearizedDepth coordinate mapping while precomputing affine steps once per pixel
@@ -275,71 +269,110 @@ float RelLap(float dc, float d0, float d1)
     return max(abs(d0 + d1 - 2.0 * dc) - 2e-5, 0.0) * rcp(max(dc, max(d0, d1)) + 4e-5);
 }
 
-// Intersects 1-px and 2-px stride Laplacians across 5x5 to reject 0.50x upscaled tilted planes while keeping DLSS jitter immunity
-float EvalDepthCliff(float2 uv)
+float4 FetchPrepass(int2 pos)
 {
-    float2 tc0, dx, dy;
-    MapDepthCoords(uv, tc0, dx, dy);
-
-    float d[49];
-    [unroll]
-    for (int y = -3; y <= 3; ++y)
-    {
-        [unroll]
-        for (int x = -3; x <= 3; ++x)
-        {
-            int idx = (y + 3) * 7 + (x + 3);
-            // Outer corners are never referenced by 5x5 cross or 3x3 2-stride Laplacians
-            d[idx] = (abs(y) == 3 && abs(x) == 3) ? 0.0 : FetchDisparity(tc0 + x * dx + y * dy);
-        }
-    }
-
-    float maxDisp1 = 0.0;
-    float maxDisp2 = 0.0;
-    [unroll]
-    for (int iy = 1; iy <= 5; ++iy)
-    {
-        [unroll]
-        for (int ix = 1; ix <= 5; ++ix)
-        {
-            int cIdx = iy * 7 + ix;
-            float dc = d[cIdx];
-            maxDisp1 = max(maxDisp1, max(RelLap(dc, d[cIdx - 1], d[cIdx + 1]), RelLap(dc, d[cIdx - 7], d[cIdx + 7])));
-
-            if (iy >= 2 && iy <= 4 && ix >= 2 && ix <= 4)
-                maxDisp2 = max(maxDisp2, max(RelLap(dc, d[cIdx - 2], d[cIdx + 2]), RelLap(dc, d[cIdx - 14], d[cIdx + 14])));
-        }
-    }
-
-    float dispStep = min(maxDisp1, maxDisp2);
-    float thr = SanitizeFinite(cThreshold, 0.0, 1.0);
-    // 0.038 floor rejects C0 surface creases even at minimum Threshold
-    float thrD = lerp(0.038, 0.56, thr * thr);
-    return smoothstep(thrD, thrD * 1.35 + 0.03, dispStep);
+    int2 p = clamp(pos, int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
+    return tex2Dfetch(sSD_Sfumato_A, p);
 }
 
-float MaxCh(float3 v) { return max(v.r, max(v.g, v.b)); }
+// Minor eigenvector from double-angle vector (c2, s2); preserves prevDir when orientation collapses
+float2 AlignTangent(float2 v, float2 prevDir)
+{
+    float len2 = dot(v, v);
+    if (len2 <= 1e-12)
+        return prevDir;
+    float r = sqrt(len2);
+    float2 g = (v.x >= 0.0) ? float2(v.x + r, v.y) : float2(v.y, r - v.x);
+    float gLen2 = dot(g, g);
+    if (gLen2 <= 1e-20)
+        return prevDir;
+    float2 t = float2(-g.y, g.x) * rsqrt(max(gLen2, 1e-20));
+    return (dot(t, prevDir) < 0.0) ? -t : t;
+}
+
+// Push triangle off-screen in NDC to skip rasterization when the pass is inactive
+void VS_SD_Sfumato_Depth(in uint id : SV_VertexID, out float4 position : SV_Position, out float2 texcoord : TEXCOORD)
+{
+    PostProcessVS(id, position, texcoord);
+    if (!(cAmount > 0.0) || clamp(cTechnique, 0, 2) == 0)
+        position = float4(2.0, 2.0, 0.0, 1.0);
+}
+
+// Push triangle off-screen in NDC to skip rasterization when the pass is inactive
+void VS_SD_Sfumato_RT(in uint id : SV_VertexID, out float4 position : SV_Position, out float2 texcoord : TEXCOORD)
+{
+    PostProcessVS(id, position, texcoord);
+    if (!(cAmount > 0.0))
+        position = float4(2.0, 2.0, 0.0, 1.0);
+}
+
+// Nine depth fetches compute local 1-px and 2-px stride Laplacians for separable 2D dilation
+float4 PS_SD_Sfumato_DepthRaw(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
+{
+    float2 tc0, dx, dy;
+    MapDepthCoords(texcoord, tc0, dx, dy);
+
+    float dc = FetchDisparity(tc0);
+    float lap1 = max(RelLap(dc, FetchDisparity(tc0 - dx), FetchDisparity(tc0 + dx)),
+                     RelLap(dc, FetchDisparity(tc0 - dy), FetchDisparity(tc0 + dy)));
+    float lap2 = max(RelLap(dc, FetchDisparity(tc0 - 2.0 * dx), FetchDisparity(tc0 + 2.0 * dx)),
+                     RelLap(dc, FetchDisparity(tc0 - 2.0 * dy), FetchDisparity(tc0 + 2.0 * dy)));
+    return float4(lap1, lap2, 0.0, 0.0);
+}
+
+float4 PS_SD_Sfumato_DepthDilateH(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
+{
+    int2 pos = int2(vpos.xy);
+    int2 last = int2(BUFFER_WIDTH, BUFFER_HEIGHT) - 1;
+    float max1 = 0.0;
+    float max2 = 0.0;
+
+    [unroll]
+    for (int dx = -2; dx <= 2; ++dx)
+    {
+        float2 raw = tex2Dfetch(sSD_Sfumato_B, clamp(pos + int2(dx, 0), int2(0, 0), last)).xy;
+        max1 = max(max1, raw.x);
+        if (dx >= -1 && dx <= 1)
+            max2 = max(max2, raw.y);
+    }
+
+    return float4(max1, max2, 0.0, 0.0);
+}
 
 float4 PS_SD_Sfumato_Prepass(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
 {
-    float3 uC = FetchSignal(int2(vpos.xy));
-    int mode = clamp(cMode, 0, 2);
+    int2 pos = int2(vpos.xy);
+    int2 last = int2(BUFFER_WIDTH, BUFFER_HEIGHT) - 1;
+    float3 uC = ToWorkSignal(tex2Dfetch(ReShade::BackBuffer, clamp(pos, int2(0, 0), last)).rgb);
+    int tech = clamp(cTechnique, 0, 2);
     float depthW = 1.0;
 
     [branch]
-    if (mode != 0)
-        depthW = EvalDepthCliff(texcoord);
+    if (tech != 0)
+    {
+        float maxDisp1 = 0.0;
+        float maxDisp2 = 0.0;
+
+        [unroll]
+        for (int dy = -2; dy <= 2; ++dy)
+        {
+            float2 dilH = tex2Dfetch(sSD_Sfumato_C, clamp(pos + int2(0, dy), int2(0, 0), last)).xy;
+            maxDisp1 = max(maxDisp1, dilH.x);
+            if (dy >= -1 && dy <= 1)
+                maxDisp2 = max(maxDisp2, dilH.y);
+        }
+
+        float dispStep = min(maxDisp1, maxDisp2);
+        float thr = SanitizeFinite(cThreshold, 0.0, 1.0);
+        // 0.038 floor rejects C0 surface creases even at minimum Threshold
+        float thrD = lerp(0.038, 0.56, thr * thr);
+        depthW = smoothstep(thrD, thrD * 1.35 + 0.03, dispStep);
+    }
 
     return float4(uC, depthW);
 }
 
-float4 FetchPrepass(int2 pos)
-{
-    int2 p = clamp(pos, int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
-    return tex2Dfetch(sSD_SfumatoA, p);
-}
-
-// Di Zenzo multichannel structure tensor keeps isoluminant chroma edges oriented
+// Di Zenzo multichannel structure tensor keeps isoluminant chroma edges oriented in linear double-angle form
 float4 PS_SD_Sfumato_Structure(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
 {
     int2 pos = int2(vpos.xy);
@@ -355,14 +388,19 @@ float4 PS_SD_Sfumato_Structure(float4 vpos : SV_Position, float2 texcoord : TEXC
 
     // Weber-weighted normalization preserves shadowed edges without amplifying dark compression noise
     float3 peak3 = max(abs(c.rgb), max(max(abs(l.rgb), abs(r.rgb)), max(abs(u.rgb), abs(d.rgb))));
-    float scale = 0.25 * rcp(0.28 + 0.72 * MaxCh(peak3));
+    float scale = 0.25 * rcp(0.28 + 0.72 * Max3(peak3));
 
     // Sobel scaled so a unit step reads 1.0 on both adjacent pixels
     float3 gx = (2.0 * (r.rgb - l.rgb) + (ur.rgb - ul.rgb) + (dr.rgb - dl.rgb)) * scale;
     float3 gy = (2.0 * (d.rgb - u.rgb) + (dl.rgb - ul.rgb) + (dr.rgb - ur.rgb)) * scale;
     float depthW = max(c.a, max(max(l.a, r.a), max(u.a, d.a)));
 
-    return float4(dot(gx, gx), dot(gy, gy), dot(gx, gy), depthW);
+    float jxx = dot(gx, gx);
+    float jyy = dot(gy, gy);
+    float jxy = dot(gx, gy);
+    float trace = sqrt(jxx + jyy);
+    float invT = (trace > 1e-6) ? rcp(max(trace, 1e-6)) : 0.0;
+    return float4(trace, (jxx - jyy) * invT, (2.0 * jxy) * invT, depthW);
 }
 
 // Nine bilinear taps at 1.3 px approximate a sigma 1.3 Gaussian so stair-step aliasing resolves into one coherent orientation
@@ -379,109 +417,65 @@ float4 PS_SD_Sfumato_Smooth(float4 vpos : SV_Position, float2 texcoord : TEXCOOR
         for (int x = -1; x <= 1; ++x)
         {
             float w = ((x != 0) ? 1.05 : 1.0) * ((y != 0) ? 1.05 : 1.0);
-            float4 tap = tex2Dlod(sSD_SfumatoB, float4(texcoord + float2(x, y) * o, 0.0, 0.0));
+            float4 tap = tex2Dlod(sSD_Sfumato_B, float4(texcoord + float2(x, y) * o, 0.0, 0.0));
             sum += tap.xyz * w;
             depthW = max(depthW, tap.w);
         }
     }
-    return float4(sum * (1.0 / 9.61), depthW);
-}
 
-// Minor eigenvector of the structure tensor; branch pair keeps the half-angle vector well conditioned at every orientation
-float2 FlowTangentFromDelta(float3 j, float dlt)
-{
-    float2 g = (j.x >= j.y) ? float2(j.x - j.y + dlt, 2.0 * j.z) : float2(2.0 * j.z, j.y - j.x + dlt);
-    float len2 = dot(g, g);
-    g = (len2 > 1e-20) ? g * rsqrt(len2) : float2(1.0, 0.0);
-    return float2(-g.y, g.x);
-}
+    float3 avg = sum * (1.0 / 9.61);
+    float r2 = sqrt(avg.y * avg.y + avg.z * avg.z);
+    float strength = 0.5 * (avg.x + r2);
+    float coherence = saturate(r2 * rcp(max(avg.x, 0.0) + 1e-6));
 
-float2 FlowTangent(float3 j)
-{
-    return FlowTangentFromDelta(j, sqrt((j.x - j.y) * (j.x - j.y) + 4.0 * j.z * j.z));
-}
+    // Squared Threshold curve spreads control from fine texture and aliasing steps up to major contours only
+    float thr = SanitizeFinite(cThreshold, 0.0, 1.0);
+    float tE = lerp(0.012, 0.36, thr * thr);
 
-void VS_SD_Sfumato_RT(in uint id : SV_VertexID, out float4 position : SV_Position, out float2 texcoord : TEXCOORD)
-{
-    PostProcessVS(id, position, texcoord);
-    int dbg = clamp(cDebug, 0, 2);
-    if ((!(cAmount > 0.0) && dbg == 0) || dbg == 2)
-        position = float4(2.0, 2.0, 0.0, 1.0);
-}
+    int tech = clamp(cTechnique, 0, 2);
+    float depthGate = smoothstep(0.05, 0.45, depthW);
+    float techW = (tech == 0) ? 1.0 : ((tech == 1) ? lerp(0.5, 1.0, depthGate) : depthGate);
 
-float4 EncodeDebugVis(float vis, float alpha)
-{
-#if BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4
-    return float4(FromWorkLinear(SrgbToLinear(float3(vis, vis, vis))), alpha);
-#else
-    return float4(vis, vis, vis, alpha);
-#endif
+    // 0.40 floor lets corners and isolated specks join neighboring strokes instead of standing out unblended
+    float edgeMask = smoothstep(tE, tE * 2.0 + 0.02, strength) * (0.40 + 0.60 * smoothstep(0.10, 0.45, coherence)) * techW;
+
+    // Encode unit double-angle scaled by coherence and edge strength so flat neighbors carry exact 0
+    float wOrient = coherence * (strength * rcp(strength + 0.06));
+    float orientScale = (r2 > 1e-6) ? (wOrient * rcp(max(r2, 1e-6))) : 0.0;
+    return float4(avg.y * orientScale, avg.z * orientScale, edgeMask, 0.0);
 }
 
 float4 PS_SD_Sfumato(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
 {
     float4 src = tex2D(ReShade::BackBuffer, texcoord);
-    int dbg = clamp(cDebug, 0, 2);
     float amt = SanitizeFinite(cAmount, 0.0, 1.0);
 
     [branch]
-    if (amt <= 0.0 && dbg == 0)
+    if (amt <= 0.0)
         return src;
 
-    [branch]
-    if (dbg == 2)
-    {
-        // Un-dilated 5-tap center disparity step exposes 1-2px depth misalignment without running flow passes
-        float2 tc0, dx, dy;
-        MapDepthCoords(texcoord, tc0, dx, dy);
-        float dc = FetchDisparity(tc0);
-        float relX = RelLap(dc, FetchDisparity(tc0 - dx), FetchDisparity(tc0 + dx));
-        float relY = RelLap(dc, FetchDisparity(tc0 - dy), FetchDisparity(tc0 + dy));
-        return EncodeDebugVis(saturate(max(relX, relY) * 0.85), src.a);
-    }
-
-    float4 tens = tex2Dlod(sSD_SfumatoC, float4(texcoord, 0.0, 0.0));
-    float3 j = tens.xyz;
-    float dlt = sqrt((j.x - j.y) * (j.x - j.y) + 4.0 * j.z * j.z);
-    float l1 = 0.5 * (j.x + j.y + dlt);
-    float l2 = 0.5 * (j.x + j.y - dlt);
-    float strength  = sqrt(max(l1, 0.0));
-    float coherence = saturate((l1 - l2) * rcp(max(l1 + l2, 0.0) + 1e-6));
-
-    // Squared Threshold curve spreads control from fine texture and aliasing steps up to major contours only
-    float thr = SanitizeFinite(cThreshold, 0.0, 1.0);
-    float tE  = lerp(0.012, 0.36, thr * thr);
-
-    int mode = clamp(cMode, 0, 2);
-    float depthGate = smoothstep(0.05, 0.45, tens.a);
-    float modeW = (mode == 0) ? 1.0 : ((mode == 1) ? lerp(0.5, 1.0, depthGate) : depthGate);
-
-    // 0.40 floor lets corners and isolated specks join neighboring strokes instead of standing out unblended
-    float edgeMask = smoothstep(tE, tE * 2.0 + 0.02, strength) * (0.40 + 0.60 * smoothstep(0.10, 0.45, coherence)) * modeW;
-
-    [branch]
-    if (dbg == 1)
-        return EncodeDebugVis(edgeMask, src.a);
+    float4 tens = tex2Dlod(sSD_Sfumato_C, float4(texcoord, 0.0, 0.0));
+    float edgeMask = tens.z;
 
     [branch]
     if (edgeMask <= 0.0)
         return float4(SanitizeFinite(src.rgb, -65504.0, 65504.0), src.a);
 
-    float3 uCenter = EncodeSignal(src.rgb);
+    float3 uCenter = ToWorkSignal(src.rgb);
 
     // Stroke length and cross offset scale with screen height so the look matches across resolutions
     float r = SanitizeFinite(cRadius, 0.0, 1.0);
     float scale = BUFFER_HEIGHT * (1.0 / 1440.0);
     float strokeLen = scale * (1.0 + 5.0 * r);
-    int n = min((int)ceil(strokeLen), 10);
+    int n = clamp((int)ceil(strokeLen), 2, 18);
     float2 rcpSize = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
     float2 stepUv = (strokeLen / n) * rcpSize;
+    float2 halfStepUv = 0.5 * stepUv;
     float2 crossUv = (scale * (0.20 + 0.40 * r)) * rcpSize;
     float kStep = -2.0 / (n * n);
-    float2 t0 = FlowTangentFromDelta(j, dlt);
+    float2 t0 = AlignTangent(tens.xy, float2(0.0, 1.0));
 
-    // Lockstep bidirectional LIC traces both half-strokes in one loop, shifting each side across the contour
-    // so the kernel stays point-symmetric and softens the edge profile by a sub-pixel amount without moving it
+    // Lockstep midpoint leapfrog LIC traces both half-strokes while preserving inertia across flat gaps
     float3 sum = uCenter;
     float wSum = 1.0;
     float2 dirPos = t0,  pPos = texcoord;
@@ -490,35 +484,44 @@ float4 PS_SD_Sfumato(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV
     [loop]
     for (int i = 1; i <= n; ++i)
     {
+        dirPos = AlignTangent(tex2Dlod(sSD_Sfumato_C, float4(pPos + dirPos * halfStepUv, 0.0, 0.0)).xy, dirPos);
+        dirNeg = AlignTangent(tex2Dlod(sSD_Sfumato_C, float4(pNeg + dirNeg * halfStepUv, 0.0, 0.0)).xy, dirNeg);
         pPos += dirPos * stepUv;
         pNeg += dirNeg * stepUv;
 
-        float2 tPos = FlowTangent(tex2Dlod(sSD_SfumatoC, float4(pPos, 0.0, 0.0)).xyz);
-        float2 tNeg = FlowTangent(tex2Dlod(sSD_SfumatoC, float4(pNeg, 0.0, 0.0)).xyz);
-        dirPos = (dot(tPos, dirPos) < 0.0) ? -tPos : tPos;
-        dirNeg = (dot(tNeg, dirNeg) < 0.0) ? -tNeg : tNeg;
-
         float wt = exp(kStep * (i * i));
-        sum += (tex2Dlod(sSD_SfumatoA, float4(pPos + float2(-dirPos.y, dirPos.x) * crossUv, 0.0, 0.0)).rgb
-              + tex2Dlod(sSD_SfumatoA, float4(pNeg + float2(-dirNeg.y, dirNeg.x) * crossUv, 0.0, 0.0)).rgb) * wt;
+        sum += (tex2Dlod(sSD_Sfumato_A, float4(pPos + float2(-dirPos.y, dirPos.x) * crossUv, 0.0, 0.0)).rgb
+              + tex2Dlod(sSD_Sfumato_A, float4(pNeg + float2(-dirNeg.y, dirNeg.x) * crossUv, 0.0, 0.0)).rgb) * wt;
         wSum += 2.0 * wt;
     }
     float3 stroke = sum * rcp(wSum);
 
     // Restrains HDR highlight streaks that would otherwise lift neighbors far above reference white
-    float liftHdr   = max(MaxCh(stroke) - max(1.0, MaxCh(uCenter)), 0.0);
+    float liftHdr   = max(Max3(stroke) - max(1.0, Max3(uCenter)), 0.0);
     float haloGuard = rcp(1.0 + 12.0 * liftHdr * liftHdr);
 
     // Concave Amount response makes the default clearly visible while 1.0 still reaches full strength
     float w = amt * (2.0 - amt) * edgeMask * haloGuard;
-    return float4(DecodeSignal(lerp(uCenter, stroke, w)), src.a);
+    return float4(FromWorkSignal(lerp(uCenter, stroke, w)), src.a);
 }
 
 technique SD_Sfumato <
     ui_label = "SD Sfumato";
-    ui_tooltip = "Smooths harsh digital edges along contours for a softer, more painterly look without blurring out detail.";
+    ui_tooltip = "Smooths harsh edges along contours for a softer, painterly look without blurring detail.";
 >
 {
+    pass DepthRaw
+    {
+        VertexShader = VS_SD_Sfumato_Depth;
+        PixelShader = PS_SD_Sfumato_DepthRaw;
+        RenderTarget = SD_Sfumato_TexB;
+    }
+    pass DepthDilateH
+    {
+        VertexShader = VS_SD_Sfumato_Depth;
+        PixelShader = PS_SD_Sfumato_DepthDilateH;
+        RenderTarget = SD_Sfumato_TexC;
+    }
     pass Prepass
     {
         VertexShader = VS_SD_Sfumato_RT;

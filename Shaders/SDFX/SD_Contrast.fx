@@ -3,20 +3,13 @@
 
 #include "ReShade.fxh"
 
-uniform int cTechnique <
-    ui_type = "combo";
-    ui_items = "Contrast\0Soften\0";
-    ui_label = "Technique";
-    ui_tooltip = "Contrast darkens shadows and brightens highlights; pure black stays unchanged.\nSoften brightens shadows and lowers highlights without lifting pure black.";
-> = 0;
-
 uniform float cAmount <
     ui_type = "slider";
-    ui_min = 0.00;
+    ui_min = -1.00;
     ui_max = 1.00;
     ui_step = 0.05;
     ui_label = "Amount";
-    ui_tooltip = "Ctrl+Click to enter values greater than 1.";
+    ui_tooltip = "Increases contrast above 0 and softens it below 0.\nCtrl+Click to enter values beyond -1 or 1.";
 > = 0.50;
 
 uniform float cPivot <
@@ -25,7 +18,7 @@ uniform float cPivot <
     ui_max = 1.00;
     ui_step = 0.05;
     ui_label = "Pivot";
-    ui_tooltip = "Sets the balance tone; Contrast darkens below it and brightens above it.\nHigher values darken midtones in Contrast and brighten midtones in Soften.";
+    ui_tooltip = "Sets the balance point between shadows and highlights.\nHigher values darken midtones when increasing contrast and brighten them when softening.";
 > = 0.50;
 
 uniform float cRgbMix <
@@ -34,8 +27,10 @@ uniform float cRgbMix <
     ui_max = 1.00;
     ui_step = 0.05;
     ui_label = "Channel Mix";
-    ui_tooltip = "0 keeps original color intensity.\n1 increases color intensity in Contrast and decreases it in Soften.";
+    ui_tooltip = "0 keeps original saturation.\n1 scales RGB channels separately, linking saturation to contrast.";
 > = 0.00;
+
+#define SD_IS_HDR (BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4)
 
 // Target nits for scRGB and HDR10 (ITU-R BT.2408 default)
 #if BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3
@@ -49,17 +44,28 @@ float SanitizeFinite(float x, float lo, float hi) { return (x >= lo) ? ((x <= hi
 
 float3 SanitizeFinite(float3 x, float lo, float hi) { return float3(SanitizeFinite(x.r, lo, hi), SanitizeFinite(x.g, lo, hi), SanitizeFinite(x.b, lo, hi)); }
 
+#if !SD_IS_HDR
+float Max3(float3 c) { return max(c.r, max(c.g, c.b)); }
+#endif
+
+float Min3(float3 c) { return min(c.r, min(c.g, c.b)); }
+
+// Guard 0 avoids log2(0) NaN while keeping zero inputs exact
+float SafePow(float x, float e) { return x > 0.0 ? pow(max(x, 1e-30), e) : 0.0; }
+
+#if !SD_IS_HDR || BUFFER_COLOR_SPACE == 3
+float3 SafePow(float3 x, float e) { return x > 0.0 ? pow(max(x, 1e-30), e) : float3(0.0, 0.0, 0.0); }
+#endif
+
+#if BUFFER_COLOR_SPACE == 2
 // ITU-R BT.709 and BT.2020 matrices (D65 white point)
-#if BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4
 float3 Bt709ToBt2020(float3 c)
 {
     return float3(dot(c, float3(0.6274039, 0.3292830, 0.0433131)),
                   dot(c, float3(0.0690973, 0.9195404, 0.0113623)),
                   dot(c, float3(0.0163914, 0.0880133, 0.8955953)));
 }
-#endif
 
-#if BUFFER_COLOR_SPACE == 2
 float3 Bt2020ToBt709(float3 c)
 {
     return float3(dot(c, float3( 1.6604910, -0.5876411, -0.0728499)),
@@ -68,20 +74,7 @@ float3 Bt2020ToBt709(float3 c)
 }
 #endif
 
-// Guard 0 avoids log2(0) NaN while keeping zero inputs exact
-float SafePow(float x, float e) { return x > 0.0 ? pow(max(x, 1e-30), e) : 0.0; }
-
-float3 SafePow(float3 x, float e) { return x > 0.0 ? pow(max(x, 1e-30), e) : 0.0; }
-
 // Sign-preserving slope-matched sRGB transfer avoids the IEC shadow slope kink
-float LinearToSrgb(float l)
-{
-    float a = abs(l);
-    return (l >= 0.0 ? 1.0 : -1.0) * (a <= 0.003039935
-        ? a * 12.9232102
-        : 1.055 * SafePow(a, 1.0 / 2.4) - 0.055);
-}
-
 float SrgbToLinear(float v)
 {
     float a = abs(v);
@@ -90,15 +83,15 @@ float SrgbToLinear(float v)
         : SafePow((a + 0.055) / 1.055, 2.4));
 }
 
-#if BUFFER_COLOR_SPACE != 2 && BUFFER_COLOR_SPACE != 3 && BUFFER_COLOR_SPACE != 4
-float3 LinearToSrgb(float3 l)
+float LinearToSrgb(float l)
 {
-    float3 a = abs(l);
-    return (l >= 0.0 ? float3(1.0, 1.0, 1.0) : float3(-1.0, -1.0, -1.0)) * (a <= 0.003039935
+    float a = abs(l);
+    return (l >= 0.0 ? 1.0 : -1.0) * (a <= 0.003039935
         ? a * 12.9232102
         : 1.055 * SafePow(a, 1.0 / 2.4) - 0.055);
 }
 
+#if !SD_IS_HDR
 float3 SrgbToLinear(float3 v)
 {
     float3 a = abs(v);
@@ -106,17 +99,25 @@ float3 SrgbToLinear(float3 v)
         ? a * (1.0 / 12.9232102)
         : SafePow((a + 0.055) / 1.055, 2.4));
 }
+
+float3 LinearToSrgb(float3 l)
+{
+    float3 a = abs(l);
+    return (l >= 0.0 ? float3(1.0, 1.0, 1.0) : float3(-1.0, -1.0, -1.0)) * (a <= 0.003039935
+        ? a * 12.9232102
+        : 1.055 * SafePow(a, 1.0 / 2.4) - 0.055);
+}
 #endif
 
 // Linear working light normalized to reference white: BT.709 in SDR, BT.2020 in HDR
-float3 ToWorkLinear(float3 c)
+float3 ToLinearWork(float3 c)
 {
 #if BUFFER_COLOR_SPACE == 2   // scRGB
-    return Bt709ToBt2020(c * (80.0 / max(SD_REFERENCE_WHITE, 1.0)));
+    return Bt709ToBt2020(c * (80.0 / max((float)(SD_REFERENCE_WHITE), 1.0)));
 #elif BUFFER_COLOR_SPACE == 3 // HDR10 (PQ)
     float3 p = SafePow(saturate(c), 1.0 / 78.84375);
     float3 lin = SafePow(max(p - 0.8359375, 0.0) / max(18.8515625 - 18.6875 * p, 1e-6), 1.0 / 0.1593017578125);
-    return lin * (10000.0 / max(SD_REFERENCE_WHITE, 1.0));
+    return lin * (10000.0 / max((float)(SD_REFERENCE_WHITE), 1.0));
 #elif BUFFER_COLOR_SPACE == 4 // HLG (0.265 scene light matches BT.2408 reference white)
     float3 e = saturate(c);
     float3 scene = e <= 0.5
@@ -128,17 +129,18 @@ float3 ToWorkLinear(float3 c)
 #endif
 }
 
-float3 FromWorkLinear(float3 l)
+float3 FromLinearWork(float3 l)
 {
 #if BUFFER_COLOR_SPACE == 2   // scRGB
-    return SanitizeFinite(Bt2020ToBt709(l) * (max(SD_REFERENCE_WHITE, 1.0) / 80.0), -65504.0, 65504.0);
+    return SanitizeFinite(Bt2020ToBt709(l) * (max((float)(SD_REFERENCE_WHITE), 1.0) / 80.0), -65504.0, 65504.0);
 #elif BUFFER_COLOR_SPACE == 3 // HDR10 (PQ)
-    float3 bt2020 = saturate(l * (max(SD_REFERENCE_WHITE, 1.0) / 10000.0));
+    float3 bt2020 = saturate(l * (max((float)(SD_REFERENCE_WHITE), 1.0) / 10000.0));
     float3 y = SafePow(bt2020, 0.1593017578125);
     float3 pq = SafePow((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), 78.84375);
-    return bt2020 > 0.0 ? pq : 0.0;
+    // Keep zero exact instead of returning the PQ offset floor
+    return bt2020 > 0.0 ? pq : float3(0.0, 0.0, 0.0);
 #elif BUFFER_COLOR_SPACE == 4 // HLG
-    float3 scene = max(l * 0.265, 0.0);
+    float3 scene = saturate(l * 0.265);
     return scene <= (1.0 / 12.0)
         ? sqrt(3.0 * scene)
         : 0.17883277 * log(max(12.0 * scene - 0.28466892, 1e-7)) + 0.55991073;
@@ -149,7 +151,7 @@ float3 FromWorkLinear(float3 l)
 
 float WorkLuma(float3 c)
 {
-#if BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4
+#if SD_IS_HDR
     return dot(c, float3(0.2627, 0.6780, 0.0593));
 #else
     return dot(c, float3(0.2126, 0.7152, 0.0722));
@@ -200,48 +202,58 @@ float EvalCurve(float x, float k, float p, float m1, bool isSoften)
 float4 PS_SD_Contrast(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
 {
     float4 src = tex2D(ReShade::BackBuffer, texcoord);
-    float amt = SanitizeFinite(cAmount, 0.0, 65504.0);
+    float rawAmt = SanitizeFinite(cAmount, -65504.0, 65504.0);
 
     [branch]
-    if (amt <= 0.0)
+    if (rawAmt == 0.0)
         return src;
 
-    float3 lin = ToWorkLinear(SanitizeFinite(src.rgb, -65504.0, 65504.0));
+    float3 lin = ToLinearWork(SanitizeFinite(src.rgb, -65504.0, 65504.0));
 
-    bool isSoften = (clamp(cTechnique, 0, 1) != 0);
+    bool isSoften = (rawAmt < 0.0);
+    float amt = abs(rawAmt);
     float k = 2.0 * amt * rcp(1.0 + amt);
     float p = 0.22 + 0.50 * SanitizeFinite(cPivot, 0.0, 1.0);
     float m1 = isSoften ? (1.0 + k) : rcp(1.0 + k);
     float mixVal = SanitizeFinite(cRgbMix, 0.0, 1.0);
-    float minChan = min(lin.r, min(lin.g, lin.b));
+    float minChan = Min3(lin);
 
     float lumaGain = m1;
     float3 lumaLin = lin;
 
     [branch]
-    if (mixVal < 1.0 || minChan <= 0.0)
+    if (mixVal < 1.0 || minChan < 0.0)
     {
         float yPos = max(WorkLuma(lin), 0.0);
         float keyLin = sqrt(0.5 * dot(lin, lin) * (1.0 / 3.0) + 0.5 * yPos * yPos);
-        lumaGain = (keyLin > 1e-6) ? (EvalCurve(keyLin, k, p, m1, isSoften) * rcp(keyLin)) : m1;
+        lumaGain = (keyLin > 1e-6) ? (EvalCurve(keyLin, k, p, m1, isSoften) * rcp(max(keyLin, 1e-6))) : m1;
         lumaLin = lin * lumaGain;
 
-#if BUFFER_COLOR_SPACE != 2 && BUFFER_COLOR_SPACE != 3 && BUFFER_COLOR_SPACE != 4
+#if !SD_IS_HDR
         // C2 headroom limiter prevents SDR clipping while passing float values above 1.0 smoothly
-        float cMax = max(lin.r, max(lin.g, lin.b));
-        float ceiling = 1.0 + 2.0 * max(EvalCurve(max(cMax, 1.0), k, p, m1, isSoften) - 1.0, 0.0);
+        float cMax = Max3(lin);
+        float ceiling = 1.0;
+        [branch]
+        if (cMax > 1.0)
+            ceiling = 1.0 + 2.0 * max(EvalCurve(cMax, k, p, m1, isSoften) - 1.0, 0.0);
+
         float3 deltaAll = lumaLin - lin;
         float3 u = max(deltaAll, 0.0) * rcp(max(ceiling - lin, 1e-12));
-        float uMax = max(u.r, max(u.g, u.b));
-        float3 un = (uMax > 0.0) ? (u * rcp(uMax)) : 0.0;
-        float3 un2 = un * un;
-        float U = uMax * sqrt(sqrt(dot(un2, un2)));
-        const float t0 = 0.75;
-        if (U > t0)
+        float uMax = Max3(u);
+        // U equals uMax times L4(u / uMax) which is at most uMax * 3^(1/4), so uMax at or below 0.5698 cannot exceed 0.75
+        [branch]
+        if (uMax > 0.5698)
         {
-            float ec = min((U - t0) * (1.0 / (1.0 - t0)), 1e8);
-            float gCap = t0 + (1.0 - t0) * (ec * rsqrt(1.0 + ec * ec));
-            lumaLin = lin + (gCap * rcp(U)) * deltaAll;
+            float3 un = u * rcp(max(uMax, 1e-30));
+            float3 un2 = un * un;
+            float U = uMax * sqrt(sqrt(dot(un2, un2)));
+            const float t0 = 0.75;
+            if (U > t0)
+            {
+                float ec = min((U - t0) * (1.0 / (1.0 - t0)), 1e8);
+                float gCap = t0 + (1.0 - t0) * (ec * rsqrt(1.0 + ec * ec));
+                lumaLin = lin + (gCap * rcp(max(U, 1e-30))) * deltaAll;
+            }
         }
 #endif
     }
@@ -259,7 +271,7 @@ float4 PS_SD_Contrast(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : S
         outLin = (mixVal < 1.0) ? lerp(lumaLin, rgbLin, mixVal) : rgbLin;
     }
 
-    return float4(FromWorkLinear(outLin), src.a);
+    return float4(FromLinearWork(outLin), src.a);
 }
 
 technique SD_Contrast <

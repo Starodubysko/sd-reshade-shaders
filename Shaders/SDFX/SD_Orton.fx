@@ -16,7 +16,7 @@ uniform float cAmount <
     ui_max = 1.00;
     ui_step = 0.05;
     ui_label = "Amount";
-    ui_tooltip = "Sets the effect strength.";
+    ui_tooltip = "Sets glow and contrast strength.";
 > = 0.50;
 
 uniform float cRadius <
@@ -28,6 +28,8 @@ uniform float cRadius <
     ui_tooltip = "Sets the glow spread relative to screen height.";
 > = 0.50;
 
+#define SD_IS_HDR (BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4)
+
 // Target nits for scRGB and HDR10 (ITU-R BT.2408 default)
 #if BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3
     #ifndef SD_REFERENCE_WHITE
@@ -35,38 +37,62 @@ uniform float cRadius <
     #endif
 #endif
 
-#define SD_ORTON_WIDTH  ((BUFFER_WIDTH + 3) / 4)
-#define SD_ORTON_HEIGHT ((BUFFER_HEIGHT + 3) / 4)
+// Normalize working blur height to 270 or below so separable Gaussian taps stay O(1) across 1080p to 8K
+#if BUFFER_HEIGHT <= 1080
+    #define SD_ORTON_LEVELS 0
+    #define SD_ORTON_SCALE  4
+    #define SD_ORTON_INT_VAR 0.171875
+#elif BUFFER_HEIGHT <= 2160
+    #define SD_ORTON_LEVELS 1
+    #define SD_ORTON_SCALE  8
+    #define SD_ORTON_INT_VAR 0.605469
+#else
+    #define SD_ORTON_LEVELS 2
+    #define SD_ORTON_SCALE  16
+    #define SD_ORTON_INT_VAR 0.713867
+#endif
 
-texture SD_Orton_TexA { Width = SD_ORTON_WIDTH; Height = SD_ORTON_HEIGHT; Format = RGBA16F; };
-texture SD_Orton_TexB { Width = SD_ORTON_WIDTH; Height = SD_ORTON_HEIGHT; Format = RGBA16F; };
-sampler sOrtonA { Texture = SD_Orton_TexA; };
-sampler sOrtonB { Texture = SD_Orton_TexB; };
+#define SD_ORTON_WORK_W ((BUFFER_WIDTH  + SD_ORTON_SCALE - 1) / SD_ORTON_SCALE)
+#define SD_ORTON_WORK_H ((BUFFER_HEIGHT + SD_ORTON_SCALE - 1) / SD_ORTON_SCALE)
 
-// IEEE range check scrubs NaN to 0 across D3D, OpenGL and Vulkan so blur passes never spread NaN
+texture SD_Orton_TexA { Width = SD_ORTON_WORK_W; Height = SD_ORTON_WORK_H; Format = RGBA16F; };
+texture SD_Orton_TexB { Width = SD_ORTON_WORK_W; Height = SD_ORTON_WORK_H; Format = RGBA16F; };
+sampler sSD_Orton_A { Texture = SD_Orton_TexA; AddressU = CLAMP; AddressV = CLAMP; };
+sampler sSD_Orton_B { Texture = SD_Orton_TexB; AddressU = CLAMP; AddressV = CLAMP; };
+
+#if SD_ORTON_LEVELS >= 1
+texture SD_Orton_TexD1 { Width = SD_ORTON_WORK_W * 2; Height = SD_ORTON_WORK_H * 2; Format = RGBA16F; };
+sampler sSD_Orton_D1 { Texture = SD_Orton_TexD1; AddressU = CLAMP; AddressV = CLAMP; };
+#endif
+#if SD_ORTON_LEVELS >= 2
+texture SD_Orton_TexD2 { Width = SD_ORTON_WORK_W * 4; Height = SD_ORTON_WORK_H * 4; Format = RGBA16F; };
+sampler sSD_Orton_D2 { Texture = SD_Orton_TexD2; AddressU = CLAMP; AddressV = CLAMP; };
+#endif
+
+// IEEE range check scrubs NaN to 0 across D3D, OpenGL and Vulkan
 float SanitizeFinite(float x, float lo, float hi) { return (x >= lo) ? ((x <= hi) ? x : hi) : ((x < lo) ? lo : 0.0); }
 
 float3 SanitizeFinite(float3 x, float lo, float hi) { return float3(SanitizeFinite(x.r, lo, hi), SanitizeFinite(x.g, lo, hi), SanitizeFinite(x.b, lo, hi)); }
 
+// Guard 0 avoids log2(0) NaN while keeping zero inputs exact
+float3 SafePow(float3 x, float e) { return x > 0.0 ? pow(max(x, 1e-30), e) : float3(0.0, 0.0, 0.0); }
+
 #if BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4
 // Per-channel blending uses BT.709 primaries to match SDR
-float3 Bt2020ToBt709(float3 c)
-{
-    return float3(dot(c, float3( 1.6604910, -0.5876411, -0.0728499)),
-                  dot(c, float3(-0.1245505,  1.1328999, -0.0083494)),
-                  dot(c, float3(-0.0181508, -0.1005789,  1.1187297)));
-}
-
 float3 Bt709ToBt2020(float3 c)
 {
     return float3(dot(c, float3(0.6274039, 0.3292830, 0.0433131)),
                   dot(c, float3(0.0690973, 0.9195404, 0.0113623)),
                   dot(c, float3(0.0163914, 0.0880133, 0.8955953)));
 }
-#endif
 
-// Guard 0 avoids Inf and NaN from pow()
-float3 SafePow(float3 x, float e) { return x > 0.0 ? pow(max(x, 1e-30), e) : 0.0; }
+float3 Bt2020ToBt709(float3 c)
+{
+    return float3(dot(c, float3( 1.6604910, -0.5876411, -0.0728499)),
+                  dot(c, float3(-0.1245505,  1.1328999, -0.0083494)),
+                  dot(c, float3(-0.0181508, -0.1005789,  1.1187297)));
+}
+#endif
 
 // Sign-preserving slope-matched sRGB transfer, extended above 1 for HDR
 float3 SrgbToLinear(float3 v)
@@ -86,38 +112,38 @@ float3 LinearToSrgb(float3 l)
 }
 
 // BT.709 linear light, 1 = reference white
-float3 ToLinear(float3 c)
+float3 ToLinear709(float3 c)
 {
-    float3 s = SanitizeFinite(c, -65504.0, 65504.0);
 #if BUFFER_COLOR_SPACE == 2   // scRGB
-    return s * (80.0 / max(SD_REFERENCE_WHITE, 1.0));
+    return c * (80.0 / max((float)(SD_REFERENCE_WHITE), 1.0));
 #elif BUFFER_COLOR_SPACE == 3 // HDR10 (PQ)
-    float3 p = SafePow(saturate(s), 1.0 / 78.84375);
+    float3 p = SafePow(saturate(c), 1.0 / 78.84375);
     float3 lin = SafePow(max(p - 0.8359375, 0.0) / max(18.8515625 - 18.6875 * p, 1e-6), 1.0 / 0.1593017578125);
-    return Bt2020ToBt709(lin * (10000.0 / max(SD_REFERENCE_WHITE, 1.0)));
+    return Bt2020ToBt709(lin * (10000.0 / max((float)(SD_REFERENCE_WHITE), 1.0)));
 #elif BUFFER_COLOR_SPACE == 4 // HLG (0.265 scene light matches BT.2408 reference white)
-    float3 e = saturate(s);
+    float3 e = saturate(c);
     float3 scene = e <= 0.5
         ? e * e * (1.0 / 3.0)
         : (exp((e - 0.55991073) / 0.17883277) + 0.28466892) * (1.0 / 12.0);
     return Bt2020ToBt709(scene * (1.0 / 0.265));
 #else                         // SDR (sRGB)
-    return SrgbToLinear(saturate(s));
+    return SrgbToLinear(c);
 #endif
 }
 
-#if BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4
-float3 FromLinear(float3 l)
+#if SD_IS_HDR
+float3 FromLinear709(float3 l)
 {
 #if BUFFER_COLOR_SPACE == 2   // scRGB
-    return SanitizeFinite(l * (max(SD_REFERENCE_WHITE, 1.0) / 80.0), -65504.0, 65504.0);
+    return SanitizeFinite(l * (max((float)(SD_REFERENCE_WHITE), 1.0) / 80.0), -65504.0, 65504.0);
 #elif BUFFER_COLOR_SPACE == 3 // HDR10 (PQ)
-    float3 bt2020 = saturate(Bt709ToBt2020(l) * (max(SD_REFERENCE_WHITE, 1.0) / 10000.0));
+    float3 bt2020 = saturate(Bt709ToBt2020(l) * (max((float)(SD_REFERENCE_WHITE), 1.0) / 10000.0));
     float3 y = SafePow(bt2020, 0.1593017578125);
     float3 pq = SafePow((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), 78.84375);
-    return bt2020 > 0.0 ? pq : 0.0;
+    // Keep zero exact instead of returning the PQ offset floor
+    return bt2020 > 0.0 ? pq : float3(0.0, 0.0, 0.0);
 #else                         // HLG
-    float3 scene = max(Bt709ToBt2020(l) * 0.265, 0.0);
+    float3 scene = saturate(Bt709ToBt2020(l) * 0.265);
     return scene <= (1.0 / 12.0)
         ? sqrt(3.0 * scene)
         : 0.17883277 * log(max(12.0 * scene - 0.28466892, 1e-7)) + 0.55991073;
@@ -132,7 +158,73 @@ float3 Screen(float3 v)
     return s * (2.0 - s);
 }
 
-// 4x4 box downsample in linear light
+// 13-tap overlapping box filter for 2:1 downsampling without firefly shimmer
+float3 JimenezDown(sampler s, float2 uv, float2 stepUv)
+{
+    float2 d1 = stepUv;
+    float2 d2 = stepUv * 2.0;
+
+    float3 sum = tex2Dlod(s, float4(uv, 0.0, 0.0)).rgb * 0.125;
+    sum += (tex2Dlod(s, float4(uv + float2(-d1.x, -d1.y), 0.0, 0.0)).rgb
+          + tex2Dlod(s, float4(uv + float2( d1.x, -d1.y), 0.0, 0.0)).rgb
+          + tex2Dlod(s, float4(uv + float2(-d1.x,  d1.y), 0.0, 0.0)).rgb
+          + tex2Dlod(s, float4(uv + float2( d1.x,  d1.y), 0.0, 0.0)).rgb) * 0.125;
+    sum += (tex2Dlod(s, float4(uv + float2(-d2.x,  0.0),  0.0, 0.0)).rgb
+          + tex2Dlod(s, float4(uv + float2( d2.x,  0.0),  0.0, 0.0)).rgb
+          + tex2Dlod(s, float4(uv + float2( 0.0,  -d2.y), 0.0, 0.0)).rgb
+          + tex2Dlod(s, float4(uv + float2( 0.0,   d2.y), 0.0, 0.0)).rgb) * 0.0625;
+    sum += (tex2Dlod(s, float4(uv + float2(-d2.x, -d2.y), 0.0, 0.0)).rgb
+          + tex2Dlod(s, float4(uv + float2( d2.x, -d2.y), 0.0, 0.0)).rgb
+          + tex2Dlod(s, float4(uv + float2(-d2.x,  d2.y), 0.0, 0.0)).rgb
+          + tex2Dlod(s, float4(uv + float2( d2.x,  d2.y), 0.0, 0.0)).rgb) * 0.03125;
+    return sum;
+}
+
+float3 Blur(sampler s, float2 texcoord, float2 axis)
+{
+    // Target sigma spans 0.5% to 3.5% of screen height; subtract prepass and cascade variance
+    float targetSigma = (BUFFER_HEIGHT / (float)SD_ORTON_SCALE) * (0.005 + 0.030 * SanitizeFinite(cRadius, 0.0, 1.0));
+    float varG = targetSigma * targetSigma - SD_ORTON_INT_VAR;
+
+    float3 sum = tex2Dlod(s, float4(texcoord, 0.0, 0.0)).rgb;
+    float wSum = 1.0;
+
+    [branch]
+    if (varG > 1e-8)
+    {
+        float sigma = sqrt(varG);
+        float k = -0.5 / varG;
+        int n = min((int)ceil(3.0 * sigma), 29);
+
+        // Paired taps use bilinear filtering to fetch two weights at once
+        [loop]
+        for (int i = 1; i <= n; i += 2)
+        {
+            float w0 = exp(k * i * i);
+            float w1 = exp(k * (i + 1) * (i + 1));
+            float w = w0 + w1;
+            if (w <= 0.0)
+                break;
+            float2 offset = axis * ((i * w0 + (i + 1) * w1) / w);
+
+            sum += (tex2Dlod(s, float4(texcoord + offset, 0.0, 0.0)).rgb
+                  + tex2Dlod(s, float4(texcoord - offset, 0.0, 0.0)).rgb) * w;
+            wSum += 2.0 * w;
+        }
+    }
+
+    return sum * rcp(wSum);
+}
+
+// Push triangle off-screen in NDC to skip rasterization when the pass is inactive
+void VS_SD_Orton_RT(in uint id : SV_VertexID, out float4 position : SV_Position, out float2 texcoord : TEXCOORD)
+{
+    PostProcessVS(id, position, texcoord);
+    if (!(cAmount > 0.0))
+        position = float4(2.0, 2.0, 0.0, 1.0);
+}
+
+// 4x4 box downsample in linear light; FP16 clamp prevents overflow from unclamped float SDR inputs
 float4 PS_SD_Orton_Prepass(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
 {
     int2 base = int2(vpos.xy) * 4;
@@ -144,56 +236,34 @@ float4 PS_SD_Orton_Prepass(float4 vpos : SV_Position, float2 texcoord : TEXCOORD
     {
         [unroll]
         for (int x = 0; x < 4; x++)
-            sum += ToLinear(tex2Dfetch(ReShade::BackBuffer, min(base + int2(x, y), last)).rgb);
+            sum += ToLinear709(SanitizeFinite(tex2Dfetch(ReShade::BackBuffer, min(base + int2(x, y), last)).rgb, -65504.0, 65504.0));
     }
 
-    return float4(sum * (1.0 / 16.0), 1.0);
+    return float4(SanitizeFinite(sum * (1.0 / 16.0), -65504.0, 65504.0), 1.0);
 }
 
-float3 Blur(sampler s, float2 texcoord, float2 axis)
+#if SD_ORTON_LEVELS >= 2
+float4 PS_SD_Orton_Down2(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
 {
-    // Sigma spans 0.5% to 3.5% of screen height, in quarter-resolution texels
-    float sigma = BUFFER_HEIGHT * 0.25 * (0.005 + 0.030 * SanitizeFinite(cRadius, 0.0, 1.0));
-    float k = -0.5 / (sigma * sigma);
-    int n = (int)ceil(3.0 * sigma);
-
-    float3 sum = tex2Dlod(s, float4(texcoord, 0.0, 0.0)).rgb;
-    float wSum = 1.0;
-
-    // Paired taps use bilinear filtering to fetch two weights at once
-    [loop]
-    for (int i = 1; i <= n; i += 2)
-    {
-        float w0 = exp(k * i * i);
-        float w1 = exp(k * (i + 1) * (i + 1));
-        float w = w0 + w1;
-        if (w <= 0.0)
-            break;
-        float2 offset = axis * ((i * w0 + (i + 1) * w1) / w);
-
-        sum += (tex2Dlod(s, float4(texcoord + offset, 0.0, 0.0)).rgb
-              + tex2Dlod(s, float4(texcoord - offset, 0.0, 0.0)).rgb) * w;
-        wSum += 2.0 * w;
-    }
-
-    return sum * rcp(wSum);
+    return float4(JimenezDown(sSD_Orton_D2, texcoord, 1.0 / float2(SD_ORTON_WORK_W * 4, SD_ORTON_WORK_H * 4)), 1.0);
 }
+#endif
 
-void VS_Orton_RT(in uint id : SV_VertexID, out float4 position : SV_Position, out float2 texcoord : TEXCOORD)
+#if SD_ORTON_LEVELS >= 1
+float4 PS_SD_Orton_Down1(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
 {
-    PostProcessVS(id, position, texcoord);
-    if (!(cAmount > 0.0))
-        position = float4(2.0, 2.0, 0.0, 1.0);
+    return float4(JimenezDown(sSD_Orton_D1, texcoord, 1.0 / float2(SD_ORTON_WORK_W * 2, SD_ORTON_WORK_H * 2)), 1.0);
 }
+#endif
 
 float4 PS_SD_Orton_BlurH(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
 {
-    return float4(Blur(sOrtonA, texcoord, float2(1.0 / SD_ORTON_WIDTH, 0.0)), 1.0);
+    return float4(Blur(sSD_Orton_A, texcoord, float2(1.0 / SD_ORTON_WORK_W, 0.0)), 1.0);
 }
 
 float4 PS_SD_Orton_BlurV(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
 {
-    return float4(Blur(sOrtonB, texcoord, float2(0.0, 1.0 / SD_ORTON_HEIGHT)), 1.0);
+    return float4(Blur(sSD_Orton_B, texcoord, float2(0.0, 1.0 / SD_ORTON_WORK_H)), 1.0);
 }
 
 float4 PS_SD_Orton(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
@@ -205,56 +275,78 @@ float4 PS_SD_Orton(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_T
     if (amt <= 0.0)
         return src;
 
-#if BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4
-    float3 vLin = ToLinear(src.rgb);
+#if SD_IS_HDR
+    float3 vLin = ToLinear709(SanitizeFinite(src.rgb, -65504.0, 65504.0));
     float3 v = LinearToSrgb(vLin);
 #else
     float3 v = SanitizeFinite(src.rgb, -65504.0, 65504.0);
 #endif
 
-    // Rescale UV because ceil(W / 4) * 4 may exceed BUFFER_WIDTH
-    float2 rtUv = texcoord * (float2(BUFFER_WIDTH, BUFFER_HEIGHT) / (4.0 * float2(SD_ORTON_WIDTH, SD_ORTON_HEIGHT)));
-    float3 blurred = Screen(LinearToSrgb(max(tex2D(sOrtonA, rtUv).rgb, 0.0)));
+    // Rescale UV because padded cascade targets may exceed BUFFER_WIDTH and BUFFER_HEIGHT
+    float2 rtUv = texcoord * (float2(BUFFER_WIDTH, BUFFER_HEIGHT) / ((float)SD_ORTON_SCALE * float2(SD_ORTON_WORK_W, SD_ORTON_WORK_H)));
+    float3 blurred = Screen(LinearToSrgb(saturate(tex2D(sSD_Orton_A, rtUv).rgb)));
 
     // Sharp overexposes local blur to keep detail contrast; 3 - 2t keeps C1 continuity at 1
     float3 exposure = clamp(cTechnique, 0, 1) == 0 ? Screen(v) : blurred;
     float3 gain = blurred * (3.0 - 2.0 * exposure);
 
-#if BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4
+#if SD_IS_HDR
     // Smooth positive-sum gain avoids channel-crossing jumps while keeping BT.2020 primaries in gamut
-    float3 outPosLin = SrgbToLinear(max(v, 0.0) * lerp(1.0, gain, amt));
+    float3 outPosLin = SrgbToLinear(max(v, 0.0) * lerp(float3(1.0, 1.0, 1.0), gain, amt));
     float3 posLin = max(vLin, 0.0);
     float linGain = (outPosLin.r + outPosLin.g + outPosLin.b) * rcp(max(posLin.r + posLin.g + posLin.b, 1e-30));
-    return float4(FromLinear(outPosLin + min(vLin, 0.0) * linGain), src.a);
+    return float4(FromLinear709(outPosLin + min(vLin, 0.0) * linGain), src.a);
 #else
-    return float4(v * lerp(1.0, gain, amt), src.a);
+    return float4(v * lerp(float3(1.0, 1.0, 1.0), gain, amt), src.a);
 #endif
 }
 
 technique SD_Orton <
-    ui_label = "SD Orton Effect";
-    ui_tooltip = "Blends the image with an overexposed out-of-focus copy for a luminous glow and deep shadows.";
+    ui_label = "SD Orton";
+    ui_tooltip = "Blends the image with an overexposed out-of-focus copy for a soft glow and deep shadows.";
 >
 {
     pass Prepass
     {
-        VertexShader = VS_Orton_RT;
+        VertexShader = VS_SD_Orton_RT;
         PixelShader = PS_SD_Orton_Prepass;
+#if SD_ORTON_LEVELS >= 2
+        RenderTarget = SD_Orton_TexD2;
+#elif SD_ORTON_LEVELS == 1
+        RenderTarget = SD_Orton_TexD1;
+#else
+        RenderTarget = SD_Orton_TexA;
+#endif
+    }
+#if SD_ORTON_LEVELS >= 2
+    pass Down2
+    {
+        VertexShader = VS_SD_Orton_RT;
+        PixelShader = PS_SD_Orton_Down2;
+        RenderTarget = SD_Orton_TexD1;
+    }
+#endif
+#if SD_ORTON_LEVELS >= 1
+    pass Down1
+    {
+        VertexShader = VS_SD_Orton_RT;
+        PixelShader = PS_SD_Orton_Down1;
         RenderTarget = SD_Orton_TexA;
     }
+#endif
     pass BlurH
     {
-        VertexShader = VS_Orton_RT;
+        VertexShader = VS_SD_Orton_RT;
         PixelShader = PS_SD_Orton_BlurH;
         RenderTarget = SD_Orton_TexB;
     }
     pass BlurV
     {
-        VertexShader = VS_Orton_RT;
+        VertexShader = VS_SD_Orton_RT;
         PixelShader = PS_SD_Orton_BlurV;
         RenderTarget = SD_Orton_TexA;
     }
-    pass
+    pass Composite
     {
         VertexShader = PostProcessVS;
         PixelShader = PS_SD_Orton;

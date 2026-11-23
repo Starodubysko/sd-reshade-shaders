@@ -47,10 +47,7 @@ https://github.com/user-attachments/assets/ae2ffb47-6025-473f-96a3-54f65bbbc4ad
 <details>
 <summary>Details</summary>
 
-`SD_Umbra` applies a smooth shadow curve in linear light, measuring darkness by the brightest RGB channel:
-- Shadows gain depth while keeping near-black detail visible unless Black Point is raised.
-- Saturated colors are judged by their strongest channel, so bright primaries like pure blue are not mistaken for shadows.
-- Midtones above the threshold, reference white and HDR highlights stay unchanged.
+Darkens shadows smoothly while keeping near-black detail visible unless Black Point is raised. Saturated colors are judged by their brightest channel so vivid hues are not treated as shadows, while midtones and highlights stay untouched.
 
 **Techniques**
 
@@ -59,9 +56,9 @@ https://github.com/user-attachments/assets/ae2ffb47-6025-473f-96a3-54f65bbbc4ad
 
 **Controls**
 
-- **Amount** sets the effect strength.
+- **Amount** sets shadow darkening strength.
 - **Range** sets how far the effect extends from deep shadows toward midtones.
-- **Black Point** lowers washed-out black levels to zero. High values clip near-black detail.
+- **Black Point** lowers washed-out black levels to zero; high values clip near-black detail.
 
 </details>
 
@@ -71,29 +68,20 @@ https://github.com/user-attachments/assets/ae2ffb47-6025-473f-96a3-54f65bbbc4ad
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/1fea9e25-1edc-48ea-a046-4ee0b6d65c2f
+https://github.com/user-attachments/assets/4313f838-ca65-4a36-b084-43aefdabbbb2
 
 </td></tr></table>
 
 <details>
 <summary>Details</summary>
 
-`SD_Contrast` adjusts contrast around a balance tone using exact inverse curves, complementing `SD_Umbra` across the full tonal range after black levels are clean:
-- Pure black, neutral balance tones and neutral reference white stay unchanged in SDR and HDR; in Soften, near-black shadows above pure black brighten.
-- HDR highlights above reference white rejoin peak brightness smoothly.
-- A smooth headroom limiter in SDR and positive `BT.2020` working transforms in HDR prevent channel clipping and wide-gamut negative values.
-- Place `SD_Umbra` above `SD_Contrast` when pairing both shaders. Putting `SD_Contrast` first lets `Soften` lift washed-out black levels above `Black Point` and lets `Contrast` push near-black detail into clipping; stacking heavy shadow darkening across both shaders in 8-bit SDR also reduces deep-shadow gradient steps.
-
-**Techniques**
-
-- **Contrast** (default) darkens shadows and brightens highlights while keeping pure black unchanged.
-- **Soften** brightens shadows and lowers highlights without lifting pure black.
+Expands or compresses tonal contrast around the pivot. Pure black, the pivot and reference white stay unchanged, while highlights above reference white transition smoothly without clipping.
 
 **Controls**
 
-- **Amount** sets the curve strength.
-- **Pivot** sets the balance tone between shadows and highlights. Higher values darken midtones in Contrast and brighten midtones in Soften.
-- **Channel Mix** blends between keeping original color intensity (0) and separate channel scaling (1), increasing color intensity in Contrast and decreasing it in Soften.
+- **Amount** increases contrast above 0 and softens it below 0.
+- **Pivot** sets the balance point between shadows and highlights; higher values darken midtones when increasing contrast and brighten them when softening.
+- **Channel Mix** keeps original saturation at 0 and scales RGB channels separately at 1, linking saturation to contrast.
 
 </details>
 
@@ -103,88 +91,49 @@ https://github.com/user-attachments/assets/1fea9e25-1edc-48ea-a046-4ee0b6d65c2f
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/6a2b70bf-a109-4f0e-9d35-0a5970c158ca
+https://github.com/user-attachments/assets/b603d873-8e20-4db8-b714-094cd26db794
 
 </td></tr></table>
 
 <details>
 <summary>Details</summary>
 
-Polarizing filters cut surface glare to reveal underlying colors.
-`SD_Polarizer` approximates this effect in RGB by reducing
-the weakest channel and scaling the others proportionally:
-- Partially saturated colors respond the most, gaining depth and contrast.
-- Near-neutral colors, deep shadows and red-dominant hues darken less to avoid gray highlights, clipped shadows and muddy warm shades.
-- Neutral tones and fully saturated colors stay unchanged.
+Cuts surface glare and deepens hazy, washed-out colors without shifting hues. Neutral tones and fully saturated colors stay unchanged, while deep shadows and red-dominant hues respond more gently.
 
 **Controls**
 
-- **Amount** sets the effect strength.
-- **Rolloff** reduces the effect toward bright areas. At 1, reference white and specular highlights stay unchanged.
+- **Amount** sets polarization strength.
+- **Shadow Rolloff** reduces the effect in shadows.
 
 </details>
 
 ### `SD_SubSat`
 
-> Decreases brightness as saturation increases to keep colors dense.
+> Darkens or softens saturated colors while keeping neutral tones unchanged.
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/c07a32f7-1c46-4899-8efa-cc02711badd3
+https://github.com/user-attachments/assets/0aaaa298-2479-450a-9ccf-935b5f5a6a7d
 
 </td></tr></table>
 
 <details>
 <summary>Details</summary>
 
-Unlike conventional saturation, which pushes RGB channels apart without
-dimming them, `SD_SubSat` darkens weaker channels to separate colors and avoid
-clipping while keeping transitions across hue boundaries smooth. Mixed hues
-shift slightly toward the dominant primary and strength stays consistent across
-shadows and highlights.
-
-**Techniques**
-
-- **Subtle** (default) uses rational compression without power curves for a natural response on midtones and skin.
-- **Balanced** pairs deeper rational compression with moderate power-curve channel darkening for higher contrast.
-- **Intense** steepens the high-saturation response with stronger channel separation.
+Adjusts saturated colors by density and brightness rather than pushing RGB channels apart. Neutral tones stay unchanged across the entire tonal range.
 
 **Controls**
 
-- **Amount** sets the effect strength.
-- **Rolloff** reduces the effect toward bright areas. At 1, neutral reference white and intense highlights stay unchanged.
-
-</details>
-
-### `SD_ColDensity`
-
-> Darkens saturated colors by scaling RGB uniformly to keep hues and neutral tones unchanged.
-
-<table><tr><td width="560">
-
-https://github.com/user-attachments/assets/eef75d72-5522-4e97-85a0-1a0f3ad80b5b
-
-</td></tr></table>
-
-<details>
-<summary>Details</summary>
-
-Strength scales with saturation and closeness to primary colors while keeping
-channel ratios intact. At Amount 1:
-- Primaries (red, green, blue) darken by 70%.
-- Secondaries (yellow, cyan, magenta) darken by 45%, keeping mixed hues from getting too dark.
-- Neutral tones (white, gray, pure black) stay unchanged.
-
-**Controls**
-
-- **Amount** sets the effect strength.
-- **Rolloff** reduces the effect toward bright areas. At 1, reference white and specular highlights stay unchanged.
+- **Amount** darkens saturated colors above 0; lightens and desaturates them below 0.
+- **Separation** adjusts RGB channels uniformly at 0 and widens channel differences at 1 for deeper color or softer pastels.
+- **Range** sets how far the effect extends from dark toward bright colors.
+- **Highlight Rolloff** reduces the effect on bright peaks and HDR highlights.
 
 </details>
 
 ### `SD_BleachBypass`
 
-> Emulates bleach-bypass film processing for deeper shadows, higher contrast and muted color.
+> Increases contrast, deepens shadows and mutes color for a bleach-bypass film look.
 
 <table><tr><td width="560">
 
@@ -195,104 +144,95 @@ https://github.com/user-attachments/assets/a957ff8c-a365-438a-b7fa-dc7be39bb770
 <details>
 <summary>Details</summary>
 
-Skipping the bleach bath leaves metallic silver alongside color dyes, increasing tonal contrast while muting color. `SD_BleachBypass` models this look in linear working light while keeping shadows clean and highlights smooth:
-- Pure black stays exact (though raised in-game black levels above zero still receive contrast and tint) and neutral reference white (1.0 in SDR, 203 nits default in HDR) stays unchanged in brightness and hue.
-- HDR highlights above reference white extend smoothly; bright SDR colors compress near clipping limits.
+Models silver-retention film processing for stronger tonal contrast and muted color. Pure black stays exact, neutral reference white stays unchanged and highlights roll off smoothly.
 
 **Techniques**
 
-- **Subtle** (default) protects amber and skin tones while muting green and cyan hues with gentle shadow compression.
+- **Subtle** (default) protects amber and skin tones, mutes green and cyan hues and gently deepens shadows.
 - **Balanced** deepens shadows and lower midtones with uniform desaturation and color darkening.
-- **Intense** combines deep shadows, lifted upper midtones and strong desaturation; when stacked after `SD_Umbra` and `SD_Contrast`, subtle 8-bit deep-shadow bands may appear (`Subtle` or `Color` preserves finer shadow steps).
-- **Color** skips neutral gray contrast so gray values pass untouched under Neutral tone; applies only desaturation, color darkening and optional Tone to pair after `SD_Contrast`.
+- **Intense** combines deep shadows, lifted upper midtones and strong desaturation.
+- **Color** skips neutral contrast and applies only desaturation, color darkening and Tone.
 
 **Controls**
 
-- **Amount** sets the bleach contrast and desaturation strength.
-- **Tone** leaves colors untinted at Neutral (default) or applies Cool (steel blue), Warm (amber) or Emerald (cyan-green) to shadows and midtones while keeping pure black unchanged and reference white plus brighter highlights neutral.
-- **Tone Amount** sets Tone strength independently of Amount.
+- **Amount** sets contrast and desaturation strength.
+- **Tone** leaves colors untinted at Neutral (default) or tints shadows and midtones with Cool (steel blue), Warm (amber) or Emerald (cyan-green) while keeping pure black and reference white neutral.
+- **Tone Amount** sets tint strength independently of Amount.
 
 </details>
 
 ### `SD_Orton`
 
-> Blends the image with an overexposed out-of-focus copy for a luminous glow and deep shadows.
+> Blends the image with an overexposed out-of-focus copy for a soft glow and deep shadows.
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/961f72ac-f691-4770-b89d-6411d1c1acbe
+https://github.com/user-attachments/assets/4ff85882-a032-497e-80b5-46c0029ec8b6
 
 </td></tr></table>
 
 <details>
 <summary>Details</summary>
 
-Michael Orton stacked two overexposed slides of the same scene, one sharp and
-one out of focus. `SD_Orton` emulates this by blurring a copy in linear light
-and multiplying it with the sharp image:
-- Bright areas glow into their surroundings, while broad shadows deepen and colors gain density.
-- Flat bright regions at or above reference white stay unchanged.
-- Small highlights on dark backgrounds dim as the blurred surroundings suppress isolated points.
+Bright areas bloom softly into their surroundings while broad shadows deepen and colors gain density. Flat areas at or above reference white stay unchanged, while small isolated highlights dim slightly against dark backgrounds.
 
 **Techniques**
 
-- **Classic** (default) overexposes every pixel of the sharp image, softening fine detail into the glow.
-- **Sharp** overexposes only the blurred copy, keeping fine detail crisp under the same tonal response.
+- **Classic** (default) overexposes the sharp image, softening fine detail into the glow.
+- **Sharp** overexposes only the blurred copy to keep fine detail crisp.
 
 **Controls**
 
-- **Amount** sets the effect strength.
+- **Amount** sets glow and contrast strength.
 - **Radius** sets the glow spread relative to screen height.
 
 </details>
 
 ### `SD_Sfumato`
 
-> Smooths harsh digital edges along contours for a softer, more painterly look without blurring out detail.
+> Smooths harsh edges along contours for a softer, painterly look without blurring detail.
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/6f433070-4611-4876-8c99-a0191a87667b
+https://github.com/user-attachments/assets/b80f9fe4-d7c5-46dc-b1db-9aa01ddebdb9
 
 </td></tr></table>
 
 <details>
 <summary>Details</summary>
 
-Named after the Renaissance technique of blending tones without harsh outlines, `SD_Sfumato` estimates edge direction from a smoothed structure tensor and blends colors along each contour in perceptual space. Symmetric cross-contour sampling softens stair-steps, oversharpened seams and hard pixel transitions without shifting contours or spreading HDR highlight halos:
-- Blends along contours instead of blurring uniformly across pixels, leaving areas below `Threshold` unchanged while keeping contour position and width intact.
-- **Hybrid** and **Depth** modes require ReShade's **Generic Depth** add-on.
-- Place after sharpening and before depth of field, grain and dithering to smooth the contour aliasing and oversharpened seams that sharpening brings out without re-sharpening the result.
+Blends colors along edge contours instead of blurring across them, softening stair-steps and hard transitions while keeping edges crisp. Flat areas and gentle gradients stay unchanged.
 
-**Modes**
+**Techniques**
 
-- **Color** (default) blends all sharp edges across 3D contours, aliasing and surface detail.
+- **Color** (default) blends both 3D contours and surface detail.
 - **Hybrid** keeps full strength on 3D contours and half strength on surface detail.
 - **Depth** limits blending to 3D contours.
 
+**Hybrid** and **Depth** require ReShade's **Generic Depth** add-on; use **DisplayDepth** to verify depth alignment, if needed.
+
 **Controls**
 
-- **Amount** sets the blending strength along edges.
-- **Advanced / Radius** sets the stroke length along edges relative to screen height.
-- **Advanced / Threshold** sets the minimum edge contrast that starts blending. Lower values also blend fine detail and aliasing while higher values limit blending to major contours.
-- **Advanced / Debug View** selects `Off` (default), `Edges` (blending mask) or `Disparity` (depth boundary preview, active even when `Amount` is `0`).
+- **Amount** sets edge blending strength.
+- **Radius** sets the stroke length along edges relative to screen height.
+- **Threshold** sets the minimum edge strength to blend; lower values include finer detail and aliasing.
 
 </details>
 
 ## Load Order
 
-ReShade lists shaders alphabetically rather than by processing order, placing all other SD shaders above `SD_Umbra` by default. Reorder them top-to-bottom as shown below, keeping AutoHDR shaders, input calibration (gamma or black-level fixes) and base exposure adjustments at the top above `SD_Umbra`:
+ReShade lists shaders alphabetically rather than by processing order. Arrange them in the order below, keeping AutoHDR, input calibration and base exposure shaders above `SD_Umbra`:
 
 | Order | Shaders | Why |
 | :--- | :--- | :--- |
 | 1 | [`SD_Umbra`](#sd_umbra) | Sets pure-black floor before later contrast or color curves stretch washed-out shadows |
 | 2 | [`SD_Contrast`](#sd_contrast) | Balances exposure before color passes scale individual RGB channels |
-| 3 | [`SD_Polarizer`](#sd_polarizer), [`SD_SubSat`](#sd_subsat), [`SD_ColDensity`](#sd_coldensity) | Works on settled tonal balance; put `SD_Polarizer` above `SD_SubSat` |
-| 4 | [`SD_BleachBypass`](#sd_bleachbypass) | Feeds finalized tone and color into glow (`Color` pairs below `SD_Contrast`) |
+| 3 | [`SD_Polarizer`](#sd_polarizer), [`SD_SubSat`](#sd_subsat) | Works on settled tonal balance; put `SD_Polarizer` above `SD_SubSat` |
+| 4 | [`SD_BleachBypass`](#sd_bleachbypass) | Applies contrast and color stylization before glow |
 | 5 | [`SD_Orton`](#sd_orton) | Reads final highlights and darks so downstream passes do not skew blur falloff |
-| 6 | Sharpening (like `lilium__rcas_hdr`) | Recovers micro-texture softened by `SD_Orton` |
+| 6 | Sharpening (such as Lilium's RCAS) | Recovers micro-texture softened by `SD_Orton` |
 | 7 | [`SD_Sfumato`](#sd_sfumato) | Smooths contour aliasing and sharpening halos without getting re-sharpened |
-| 8 | Finishing passes (DoF, lens, grain, dithering) | Stops optical blur, film grain or noise from steering edge detection |
+| 8 | Finishing passes (DoF, lens, film grain, dithering) | Stops optical blur and grain from steering edge detection |
 | 9 | SDR-only effects | Clamps to `[0, 1]` at the end instead of clipping HDR peaks and wide gamut early |
 
 ## HDR Notes
@@ -302,7 +242,7 @@ and shaders adapting automatically.
 
 In scRGB and HDR10, all shaders target the ITU-R BT.2408 default of 203 nits.
 To match a custom reference white, set `SD_REFERENCE_WHITE=203.0`
-(replacing `203.0` with your target nits) in ReShade's Preprocessor definitions.
+(replacing `203.0` with your target nits) in ReShade's Global Preprocessor Definitions.
 HLG maps reference white to `0.265` scene linear light per ITU-R BT.2408.
 
 ## Support
