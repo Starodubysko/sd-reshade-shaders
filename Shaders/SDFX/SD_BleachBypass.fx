@@ -192,6 +192,11 @@ float SlopeZero(float effAmt, int tech)
     return rcp(1.0 + ((tech == 1) ? 1.55 : 2.65) * effAmt);
 }
 
+float TailSlope(float effAmt, int tech)
+{
+    return (tech == 0) ? (1.0 - effAmt * 0.44) : (1.0 - ((tech == 1) ? 0.50 : 0.60) * effAmt);
+}
+
 float EvalCurve(float y, float effAmt, int tech)
 {
     if (y <= 0.0)
@@ -200,10 +205,9 @@ float EvalCurve(float y, float effAmt, int tech)
     if (tech == 3)
         return y;
 
-    float m1 = (tech == 0) ? (1.0 - effAmt * 0.44) : (1.0 - ((tech == 1) ? 0.50 : 0.60) * effAmt);
     [branch]
     if (y > 1.0)
-        return EvalTail(y, m1, 0.75);
+        return EvalTail(y, TailSlope(effAmt, tech), 0.75);
 
     float s = LinearToSrgb(y);
     float u = 1.0 - s;
@@ -382,7 +386,7 @@ float4 PS_SD_BleachBypass(float4 vpos : SV_Position, float2 texcoord : TEXCOORD)
     float ceiling = 1.0;
     [branch]
     if (inMax > 1.0)
-        ceiling = EvalCurve(inMax, effAmt, tech);
+        ceiling = (tech == 3) ? inMax : EvalTail(inMax, TailSlope(effAmt, tech), 0.75);
 
     float outMax = Max3(outWork);
     float outSat = (outMax > 1e-12) ? saturate((outMax - Min3(outWork)) / max(outMax, 1e-12)) : 0.0;

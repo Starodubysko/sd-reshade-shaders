@@ -86,9 +86,9 @@ uniform float cThreshold <
 //   Prepass:   TexA.rgba = (uC.rgb, depthW)
 //   Structure: TexB.rgba = (trace, c2, s2, depthW)
 //   Smooth:    TexC.rgba = (wOrient * cos2phi, wOrient * sin2phi, edgeMask, 0)
-texture SD_Sfumato_TexA { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA16F; };
-texture SD_Sfumato_TexB { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA16F; };
-texture SD_Sfumato_TexC { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA16F; };
+texture SD_Sfumato_TexA < pooled = true; > { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA16F; };
+texture SD_Sfumato_TexB < pooled = true; > { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA16F; };
+texture SD_Sfumato_TexC < pooled = true; > { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA16F; };
 sampler sSD_Sfumato_A { Texture = SD_Sfumato_TexA; AddressU = CLAMP; AddressV = CLAMP; };
 sampler sSD_Sfumato_B { Texture = SD_Sfumato_TexB; AddressU = CLAMP; AddressV = CLAMP; };
 sampler sSD_Sfumato_C { Texture = SD_Sfumato_TexC; AddressU = CLAMP; AddressV = CLAMP; };
@@ -298,7 +298,6 @@ void VS_SD_Sfumato_Depth(in uint id : SV_VertexID, out float4 position : SV_Posi
         position = float4(2.0, 2.0, 0.0, 1.0);
 }
 
-// Push triangle off-screen in NDC to skip rasterization when the pass is inactive
 void VS_SD_Sfumato_RT(in uint id : SV_VertexID, out float4 position : SV_Position, out float2 texcoord : TEXCOORD)
 {
     PostProcessVS(id, position, texcoord);

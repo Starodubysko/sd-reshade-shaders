@@ -181,8 +181,8 @@ float4 PS_SD_Umbra(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_T
     // Gate on the dominant channel so bright primaries never pass as shadows
 #if SD_IS_HDR
     float pLin = SrgbToLinear(p);
-#if BUFFER_COLOR_SPACE == 3
     // BT.709 to BT.2020 row sums equal 1 with positive weights so max(c709) is at least max(c2020)
+#if BUFFER_COLOR_SPACE == 3
     float btRaw = pLin * (max((float)(SD_REFERENCE_WHITE), 1.0) / 10000.0);
     if (btRaw < 1.0)
     {
@@ -193,7 +193,6 @@ float4 PS_SD_Umbra(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_T
             return float4(safeRgb, src.a);
     }
 #elif BUFFER_COLOR_SPACE == 4
-    // BT.709 to BT.2020 row sums equal 1 with positive weights so max(c709) is at least max(c2020)
     float scThr = saturate(pLin * 0.265);
     float pEnc = (scThr <= (1.0 / 12.0))
         ? sqrt(3.0 * scThr)

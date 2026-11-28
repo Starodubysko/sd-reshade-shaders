@@ -53,9 +53,7 @@ float Min3(float3 c) { return min(c.r, min(c.g, c.b)); }
 // Guard 0 avoids log2(0) NaN while keeping zero inputs exact
 float SafePow(float x, float e) { return x > 0.0 ? pow(max(x, 1e-30), e) : 0.0; }
 
-#if !SD_IS_HDR || BUFFER_COLOR_SPACE == 3
 float3 SafePow(float3 x, float e) { return x > 0.0 ? pow(max(x, 1e-30), e) : float3(0.0, 0.0, 0.0); }
-#endif
 
 #if BUFFER_COLOR_SPACE == 2
 // ITU-R BT.709 and BT.2020 matrices (D65 white point)
@@ -91,7 +89,6 @@ float LinearToSrgb(float l)
         : 1.055 * SafePow(a, 1.0 / 2.4) - 0.055);
 }
 
-#if !SD_IS_HDR
 float3 SrgbToLinear(float3 v)
 {
     float3 a = abs(v);
@@ -107,7 +104,6 @@ float3 LinearToSrgb(float3 l)
         ? a * 12.9232102
         : 1.055 * SafePow(a, 1.0 / 2.4) - 0.055);
 }
-#endif
 
 // Linear working light normalized to reference white: BT.709 in SDR, BT.2020 in HDR
 float3 ToLinearWork(float3 c)
@@ -187,16 +183,52 @@ float CurveSignal(float s, float k, float p, bool isSoften)
     return (p * up) * rcp(p * up + (1.0 - p) * vp);
 }
 
+float EvalTail(float x, float m1)
+{
+    float d = x - 1.0;
+    float t = 1.0 + 2.5 * d;
+    return x + (m1 - 1.0) * d * rcp(t * t);
+}
+
 // Diffuse [0, 1] runs in sRGB signal space; values above 1.0 use a C1 monotonic specular tail
 float EvalCurve(float x, float k, float p, float m1, bool isSoften)
 {
     if (x > 1.0)
-    {
-        float d = x - 1.0;
-        float t = 1.0 + 2.5 * d;
-        return x + (m1 - 1.0) * d * rcp(t * t);
-    }
+        return EvalTail(x, m1);
     return SrgbToLinear(CurveSignal(LinearToSrgb(saturate(x)), k, p, isSoften));
+}
+
+// Vectorized 3-channel curve evaluation; negative wide-gamut channels follow lumaGain
+float3 EvalCurveRgb(float3 x, float k, float p, float m1, bool isSoften, float lumaGain)
+{
+    float3 posX = max(x, 0.0);
+    float3 s = LinearToSrgb(saturate(posX));
+    float3 rcpDen = rcp((1.0 - 2.0 * p) * s + p);
+    float3 u = (1.0 - p) * s * rcpDen;
+    float3 v = p * (1.0 - s) * rcpDen;
+    float3 t = (s - p) * rcpDen;
+    float3 absT = abs(t);
+
+    float3 edge;
+    if (isSoften)
+    {
+        float3 d = sqrt(1.0 + 4.0 * k * u * v);
+        edge = (2.0 * (1.0 + k) * u * v) * rcp(d * (d + absT));
+    }
+    else
+    {
+        float3 a = sqrt(1.0 + k) * absT;
+        float3 b = sqrt(1.0 + k * t * t);
+        edge = (2.0 * u * v) * rcp(b * (b + a));
+    }
+
+    float3 up = (t < 0.0) ? edge : (1.0 - edge);
+    float3 vp = (t < 0.0) ? (1.0 - edge) : edge;
+    float3 curved = SrgbToLinear((p * up) * rcp(p * up + (1.0 - p) * vp));
+    float3 dt = max(posX - 1.0, 0.0);
+    float3 tt = 1.0 + 2.5 * dt;
+    float3 tail = posX + (m1 - 1.0) * dt * rcp(tt * tt);
+    return (x > 1.0) ? tail : ((x > 0.0) ? curved : (x * lumaGain));
 }
 
 float4 PS_SD_Contrast(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
@@ -235,7 +267,7 @@ float4 PS_SD_Contrast(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : S
         float ceiling = 1.0;
         [branch]
         if (cMax > 1.0)
-            ceiling = 1.0 + 2.0 * max(EvalCurve(cMax, k, p, m1, isSoften) - 1.0, 0.0);
+            ceiling = 1.0 + 2.0 * max(EvalTail(cMax, m1) - 1.0, 0.0);
 
         float3 deltaAll = lumaLin - lin;
         float3 u = max(deltaAll, 0.0) * rcp(max(ceiling - lin, 1e-12));
@@ -263,11 +295,7 @@ float4 PS_SD_Contrast(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : S
     [branch]
     if (mixVal > 0.0)
     {
-        float3 rgbLin = float3(
-            (lin.r > 0.0) ? EvalCurve(lin.r, k, p, m1, isSoften) : (lin.r * lumaGain),
-            (lin.g > 0.0) ? EvalCurve(lin.g, k, p, m1, isSoften) : (lin.g * lumaGain),
-            (lin.b > 0.0) ? EvalCurve(lin.b, k, p, m1, isSoften) : (lin.b * lumaGain)
-        );
+        float3 rgbLin = EvalCurveRgb(lin, k, p, m1, isSoften, lumaGain);
         outLin = (mixVal < 1.0) ? lerp(lumaLin, rgbLin, mixVal) : rgbLin;
     }
 

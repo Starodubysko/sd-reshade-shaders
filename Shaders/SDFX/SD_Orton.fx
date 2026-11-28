@@ -55,17 +55,17 @@ uniform float cRadius <
 #define SD_ORTON_WORK_W ((BUFFER_WIDTH  + SD_ORTON_SCALE - 1) / SD_ORTON_SCALE)
 #define SD_ORTON_WORK_H ((BUFFER_HEIGHT + SD_ORTON_SCALE - 1) / SD_ORTON_SCALE)
 
-texture SD_Orton_TexA { Width = SD_ORTON_WORK_W; Height = SD_ORTON_WORK_H; Format = RGBA16F; };
-texture SD_Orton_TexB { Width = SD_ORTON_WORK_W; Height = SD_ORTON_WORK_H; Format = RGBA16F; };
+texture SD_Orton_TexA < pooled = true; > { Width = SD_ORTON_WORK_W; Height = SD_ORTON_WORK_H; Format = RGBA16F; };
+texture SD_Orton_TexB < pooled = true; > { Width = SD_ORTON_WORK_W; Height = SD_ORTON_WORK_H; Format = RGBA16F; };
 sampler sSD_Orton_A { Texture = SD_Orton_TexA; AddressU = CLAMP; AddressV = CLAMP; };
 sampler sSD_Orton_B { Texture = SD_Orton_TexB; AddressU = CLAMP; AddressV = CLAMP; };
 
 #if SD_ORTON_LEVELS >= 1
-texture SD_Orton_TexD1 { Width = SD_ORTON_WORK_W * 2; Height = SD_ORTON_WORK_H * 2; Format = RGBA16F; };
+texture SD_Orton_TexD1 < pooled = true; > { Width = SD_ORTON_WORK_W * 2; Height = SD_ORTON_WORK_H * 2; Format = RGBA16F; };
 sampler sSD_Orton_D1 { Texture = SD_Orton_TexD1; AddressU = CLAMP; AddressV = CLAMP; };
 #endif
 #if SD_ORTON_LEVELS >= 2
-texture SD_Orton_TexD2 { Width = SD_ORTON_WORK_W * 4; Height = SD_ORTON_WORK_H * 4; Format = RGBA16F; };
+texture SD_Orton_TexD2 < pooled = true; > { Width = SD_ORTON_WORK_W * 4; Height = SD_ORTON_WORK_H * 4; Format = RGBA16F; };
 sampler sSD_Orton_D2 { Texture = SD_Orton_TexD2; AddressU = CLAMP; AddressV = CLAMP; };
 #endif
 
