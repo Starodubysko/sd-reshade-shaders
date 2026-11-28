@@ -22,7 +22,8 @@ Requires ReShade 5.2+ for automatic HDR color space detection; earlier versions 
 [**RHI**](https://theultraplace.com/tools/rhi/) bundles this pack alongside dozens of other curated shader packs and keeps it updated automatically:
 
 1. Open **Shaders & Addons → Global Shaders** and enable **SD Shaders by Starodubysko** under **Extra**.
-2. By default, RHI checks downloaded packs on every launch, pulls repository updates and syncs changed files into managed game folders.
+
+By default, RHI checks downloaded packs on every launch, pulls repository updates and syncs changed files into managed game folders.
 
 ### Manual
 
@@ -33,6 +34,8 @@ Requires ReShade 5.2+ for automatic HDR color space detection; earlier versions 
 In the game, open the ReShade overlay (Home tab), enable the shaders and arrange them using the [load order](#load-order). Reload the effects if the game was already running.
 
 ## Shaders
+
+[SD_Umbra](#sd_umbra) · [SD_Contrast](#sd_contrast) · [SD_Polarizer](#sd_polarizer) · [SD_Harmony](#sd_harmony) · [SD_SubSat](#sd_subsat) · [SD_BleachBypass](#sd_bleachbypass) · [SD_Orton](#sd_orton) · [SD_Sfumato](#sd_sfumato)
 
 ### `SD_Umbra`
 
@@ -47,7 +50,7 @@ https://github.com/user-attachments/assets/ae2ffb47-6025-473f-96a3-54f65bbbc4ad
 <details>
 <summary>Details</summary>
 
-Darkens shadows smoothly while keeping near-black detail visible unless Black Point is raised. Saturated colors are judged by their brightest channel so vivid hues are not treated as shadows, while midtones and highlights stay untouched.
+Darkens shadows smoothly while keeping near-black detail visible unless Black Point is raised. Saturated colors are judged by their brightest channel so vivid hues are not treated as shadows.
 
 **Techniques**
 
@@ -98,12 +101,47 @@ https://github.com/user-attachments/assets/b603d873-8e20-4db8-b714-094cd26db794
 <details>
 <summary>Details</summary>
 
-Cuts surface glare and deepens hazy, washed-out colors without shifting hues. Neutral tones and fully saturated colors stay unchanged, while deep shadows and red-dominant hues respond more gently.
+Cuts surface glare and deepens hazy, washed-out colors. Fully saturated colors stay unchanged, while deep shadows and red-dominant hues respond more gently.
 
 **Controls**
 
 - **Amount** sets polarization strength.
 - **Shadow Rolloff** reduces the effect in shadows.
+
+</details>
+
+### `SD_Harmony`
+
+> Unifies scattered hues into a harmonic palette while keeping neutral tones unchanged.
+
+<table><tr><td width="560">
+
+https://github.com/user-attachments/assets/a543d413-a7bf-4788-947d-2ef7a59c9108
+
+</td></tr></table>
+
+<details>
+<summary>Details</summary>
+
+Pulls hues toward the selected palette and softens clashing colors. Tracks the scene smoothly by default unless locked with Key Color.
+
+**Techniques**
+
+- **Natural** (default) aligns existing colors without boosting saturation.
+- **Stylized** pulls harder, slightly darkens clashing hues and boosts faint palette colors.
+
+**Controls**
+
+- **Harmony** sets the palette layout: Complementary (default, two opposite hue families), Analogous (one hue family), Split-Complementary (a main hue with two accents near its opposite) or Triadic (three evenly spaced hue families).
+
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/636b7af2-dabc-476e-aeb9-3ef7df13d2c0">
+    <source media="(prefers-color-scheme: light)" srcset="https://github.com/user-attachments/assets/3404f5a1-449c-43a8-8048-70a81299cb66">
+    <img alt="SD_Harmony palette layouts" src="https://github.com/user-attachments/assets/636b7af2-dabc-476e-aeb9-3ef7df13d2c0">
+  </picture>
+
+- **Amount** sets harmony strength.
+- **Key Color** follows the scene automatically when set to any gray; selecting a color locks the palette to its hue.
 
 </details>
 
@@ -120,7 +158,7 @@ https://github.com/user-attachments/assets/0aaaa298-2479-450a-9ccf-935b5f5a6a7d
 <details>
 <summary>Details</summary>
 
-Adjusts saturated colors by density and brightness rather than pushing RGB channels apart. Neutral tones stay unchanged across the entire tonal range.
+Deepens saturated colors subtractively or lifts them toward softer pastels.
 
 **Controls**
 
@@ -201,7 +239,7 @@ https://github.com/user-attachments/assets/b80f9fe4-d7c5-46dc-b1db-9aa01ddebdb9
 <details>
 <summary>Details</summary>
 
-Blends colors along edge contours instead of blurring across them, softening stair-steps and hard transitions while keeping edges crisp. Flat areas and gentle gradients stay unchanged.
+Blends colors along contours instead of blurring across them, softening stair-steps and hard transitions while keeping edges crisp. Flat areas and gentle gradients stay unchanged.
 
 **Techniques**
 
@@ -209,7 +247,7 @@ Blends colors along edge contours instead of blurring across them, softening sta
 - **Hybrid** keeps full strength on 3D contours and half strength on surface detail.
 - **Depth** limits blending to 3D contours.
 
-**Hybrid** and **Depth** require ReShade's **Generic Depth** add-on; use **DisplayDepth** to verify depth alignment, if needed.
+**Hybrid** and **Depth** require ReShade's **Generic Depth** add-on; use **DisplayDepth** to verify depth alignment.
 
 **Controls**
 
@@ -225,15 +263,17 @@ ReShade lists shaders alphabetically rather than by processing order. Arrange th
 
 | Order | Shaders | Why |
 | :--- | :--- | :--- |
-| 1 | [`SD_Umbra`](#sd_umbra) | Sets pure-black floor before later contrast or color curves stretch washed-out shadows |
-| 2 | [`SD_Contrast`](#sd_contrast) | Balances exposure before color passes scale individual RGB channels |
-| 3 | [`SD_Polarizer`](#sd_polarizer), [`SD_SubSat`](#sd_subsat) | Works on settled tonal balance; put `SD_Polarizer` above `SD_SubSat` |
-| 4 | [`SD_BleachBypass`](#sd_bleachbypass) | Applies contrast and color stylization before glow |
-| 5 | [`SD_Orton`](#sd_orton) | Reads final highlights and darks so downstream passes do not skew blur falloff |
-| 6 | Sharpening (such as Lilium's RCAS) | Recovers micro-texture softened by `SD_Orton` |
-| 7 | [`SD_Sfumato`](#sd_sfumato) | Smooths contour aliasing and sharpening halos without getting re-sharpened |
-| 8 | Finishing passes (DoF, lens, film grain, dithering) | Stops optical blur and grain from steering edge detection |
-| 9 | SDR-only effects | Clamps to `[0, 1]` at the end instead of clipping HDR peaks and wide gamut early |
+| 1 | [`SD_Umbra`](#sd_umbra) | Fixes washed-out black levels before later contrast or color curves stretch them |
+| 2 | [`SD_Contrast`](#sd_contrast) | Sets tonal contrast before color passes read shadow and highlight balance |
+| 3 | [`SD_Polarizer`](#sd_polarizer) | Cuts surface glare so later color passes read underlying hues |
+| 4 | [`SD_Harmony`](#sd_harmony) | Aligns hues before darkening or film passes mute and shift them |
+| 5 | [`SD_SubSat`](#sd_subsat) | Adjusts harmonized colors without skewing `SD_Harmony` hue detection |
+| 6 | [`SD_BleachBypass`](#sd_bleachbypass) | Applies film contrast and desaturation before glow so bloom halos are not crushed |
+| 7 | [`SD_Orton`](#sd_orton) | Blooms the graded image before sharpening restores softened micro-texture |
+| 8 | Sharpening (such as Lilium's RCAS) | Recovers micro-texture softened by `SD_Orton` |
+| 9 | [`SD_Sfumato`](#sd_sfumato) | Smooths contour aliasing and sharpening halos without getting re-sharpened |
+| 10 | Finishing passes (DoF, lens, film grain, dithering) | Keeps optical blur, grain and dithering from steering `SD_Sfumato` edge detection |
+| 11 | SDR-only effects | Prevents `[0, 1]` clamping from clipping HDR peaks and wide gamut in earlier passes |
 
 ## HDR Notes
 
