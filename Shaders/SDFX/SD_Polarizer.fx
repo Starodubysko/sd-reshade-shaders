@@ -257,7 +257,7 @@ float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cP
     outP = min(clamp(outP, minP, maxP), 0.0);
     outP = (iEval >= 0.0) ? max(outP, -maxDrop * max(iEval, 0.0)) : outP;
 
-    // Require iEval to lie strictly inside the ring RGB box so thin lines and crisp stripes keep exact pointwise response
+    // Gate guided blend to the interior of the ring RGB box so local extrema keep exact pointwise response
     float3 over = max(minNbrI - iEval, 0.0) + max(iEval - maxNbrI, 0.0);
     float wBox = smoothstep(0.08, 0.015, Max3(over) * rcp(max(Max3(abs(iEval)), 0.05)));
     float span = Max3(maxNbrI - minNbrI);

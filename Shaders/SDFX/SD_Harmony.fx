@@ -367,7 +367,7 @@ void PS_SD_Harmony_Prepass64(float4 vpos : SV_Position, float2 texcoord : TEXCOO
         float L = lab.x;
         float C = sqrt(lab.y * lab.y + lab.z * lab.z);
 
-        // Smooth border taper suppresses edge HUD bars while keeping wide frame coverage stable under camera orbits
+        // Smooth border taper suppresses screen-border overlays while keeping wide frame coverage stable under camera orbits
         float2 edge = smoothstep(0.0, 0.12, min(uv, 1.0 - uv));
         float2 sw = sin(PI * uv);
         float wSpatial = edge.x * edge.y * (0.55 + 0.45 * sw.x * sw.y);
@@ -400,7 +400,7 @@ void PS_SD_Harmony_Prepass64(float4 vpos : SV_Position, float2 texcoord : TEXCOO
         }
     }
 
-    // 16x factor (256 / 16 taps) lifts muted fog scenes well above FP16 subnormals while peaking at 128
+    // 16x factor (256 / 16 taps) lifts low-chroma scenes well above FP16 subnormals while peaking at 128
     rt0 = b03 * 16.0;
     rt1 = b47 * 16.0;
     rt2 = b811 * 16.0;
@@ -570,7 +570,7 @@ float4 PS_SD_Harmony_TemporalUpdate(float4 vpos : SV_Position, float2 texcoord :
                     outE1215 *= invEma;
                 }
 
-                // Sublinear sqrt taming stops broad sky or foliage from overwhelming smaller subjects
+                // Sublinear sqrt taming stops broad single-hue regions from overwhelming smaller subjects
                 float4 q03   = sqrt(outE03);
                 float4 q47   = sqrt(outE47);
                 float4 q811  = sqrt(outE811);
@@ -757,7 +757,7 @@ float4 PS_SD_Harmony(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV
     float inMax = Max3(pos);
     float inMin = Min3(pos);
 
-    // Exact neutrals (including HUD text, crosshairs and pure black) bypass Oklab for bit-exact output
+    // Bypass Oklab on neutrals where atan2 hue is ill-conditioned and matrix round-trips drift
     [branch]
     if (inMax - inMin <= max(1e-7, 1e-5 * inMax))
         return float4(safeSrc, src.a);

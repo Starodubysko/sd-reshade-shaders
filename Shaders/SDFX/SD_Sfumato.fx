@@ -403,7 +403,7 @@ float4 PS_SD_Sfumato_Structure(float4 vpos : SV_Position, float2 texcoord : TEXC
 }
 
 // Nine bilinear taps at 1.3 px approximate a sigma 1.3 Gaussian so stair-step aliasing resolves into one coherent orientation
-// Depth weight takes the tap maximum so the silhouette gate covers the whole stroke footprint under DLSS and TAA jitter
+// Depth weight takes the tap maximum so the silhouette gate covers the whole stroke footprint under temporal jitter
 float4 PS_SD_Sfumato_Smooth(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
 {
     float2 o = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT) * 1.3;

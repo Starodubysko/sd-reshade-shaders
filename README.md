@@ -5,10 +5,10 @@
 [![License](https://img.shields.io/badge/License-MPL%202.0-0969DA.svg)](LICENSE)
 
 > [!NOTE]
-> Developed with LLM assistance and verified mathematically in HDR,
-> since I don't have a compatible monitor. If you spot any quirks across different
-> setups, have suggestions or feedback, feel free to open an
-> [issue](https://github.com/Starodubysko/sd-reshade-shaders/issues) or
+> Developed with LLM assistance by someone who loves color grading far more than coding.
+> If you spot any quirks on your setup or have feedback, feel free to hit me up on
+> [Discord](https://discord.com/users/831237483031167038), 
+> open an [issue](https://github.com/Starodubysko/sd-reshade-shaders/issues) or
 > [pull request](https://github.com/Starodubysko/sd-reshade-shaders/pulls) =)
 
 [Installation](#installation) · [Shaders](#shaders) · [Load Order](#load-order) · [HDR Notes](#hdr-notes) · [Support](#support)
@@ -21,7 +21,7 @@ Requires ReShade 5.2+ for automatic HDR color space detection; earlier versions 
 
 [**RHI**](https://theultraplace.com/tools/rhi/) bundles this pack alongside dozens of other curated shader packs and keeps it updated automatically:
 
-1. Open **Shaders & Addons → Global Shaders** and enable **SD Shaders by Starodubysko** under **Extra**.
+- Open **Shaders & Addons → Global Shaders** and enable **SD Shaders by Starodubysko** under **Extra**.
 
 By default, RHI checks downloaded packs on every launch, pulls repository updates and syncs changed files into managed game folders.
 
@@ -50,7 +50,7 @@ https://github.com/user-attachments/assets/ae2ffb47-6025-473f-96a3-54f65bbbc4ad
 <details>
 <summary>Details</summary>
 
-Darkens shadows smoothly while keeping near-black detail visible unless Black Point is raised. Saturated colors are judged by their brightest channel so vivid hues are not treated as shadows.
+Shadow darkening tapers off near pure black to keep fine detail visible. Saturated colors are judged by their brightest channel so vivid hues are not treated as shadows.
 
 **Techniques**
 
@@ -94,7 +94,7 @@ Expands or compresses tonal contrast around the pivot. Pure black, the pivot and
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/b603d873-8e20-4db8-b714-094cd26db794
+https://github.com/user-attachments/assets/550babde-a895-4a97-8d3d-7c24047c8f2c
 
 </td></tr></table>
 
@@ -123,7 +123,7 @@ https://github.com/user-attachments/assets/a543d413-a7bf-4788-947d-2ef7a59c9108
 <details>
 <summary>Details</summary>
 
-Pulls hues toward the selected palette and softens clashing colors. Tracks the scene smoothly by default unless locked with Key Color.
+Pulls hues toward the selected palette and softens clashing colors without shifting perceived brightness. Colors already in the palette stay unchanged, while automatic scene tracking adapts smoothly over time.
 
 **Techniques**
 
@@ -151,19 +151,20 @@ Pulls hues toward the selected palette and softens clashing colors. Tracks the s
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/0aaaa298-2479-450a-9ccf-935b5f5a6a7d
+https://github.com/user-attachments/assets/13d8d722-1f7a-4f67-94cc-ee16eebb9967
 
 </td></tr></table>
 
 <details>
 <summary>Details</summary>
 
-Deepens saturated colors subtractively or lifts them toward softer pastels.
+Unlike standard saturation, which boosts colors brighter, this effect deepens saturated colors by darkening them so vivid hues gain density without glowing or clipping. Softening desaturates and gently brightens the most vivid colors into pastels while leaving muted colors nearly unchanged.
 
 **Controls**
 
-- **Amount** darkens saturated colors above 0; lightens and desaturates them below 0.
-- **Separation** adjusts RGB channels uniformly at 0 and widens channel differences at 1 for deeper color or softer pastels.
+- **Amount** darkens saturated colors above 0 and softens them into pastels below 0.
+- **Separation** applies the effect evenly across channels and saturation levels at 0 and focuses on highly saturated colors at 1.
+- **Preserve Luma** lets brightness shift with the effect at 0 and preserves perceived brightness at 1.
 - **Range** sets how far the effect extends from dark toward bright colors.
 - **Highlight Rolloff** reduces the effect on bright peaks and HDR highlights.
 
@@ -182,7 +183,7 @@ https://github.com/user-attachments/assets/a957ff8c-a365-438a-b7fa-dc7be39bb770
 <details>
 <summary>Details</summary>
 
-Models silver-retention film processing for stronger tonal contrast and muted color. Pure black stays exact, neutral reference white stays unchanged and highlights roll off smoothly.
+Models silver-retention film processing, darkening saturated colors as it desaturates them. Pure black stays exact, neutral reference white stays unchanged and highlights roll off smoothly.
 
 **Techniques**
 
