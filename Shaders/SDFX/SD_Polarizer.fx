@@ -190,7 +190,7 @@ float3 ApplyPolarizerCore(float3 inputCol, float amt, float sr, out bool changed
     return result;
 }
 
-// Isotropic 13-tap RGB guided filter
+// Isotropic 13-tap RGB guided filter (two-pass algebraic form bounds live registers)
 float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cPW, float2 radUv, out float hullW, out bool isZero)
 {
     static const float3 cRing[12] = {
@@ -202,13 +202,10 @@ float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cP
         float3( 0.3826834, -0.9238795, 0.7), float3( 0.9238795, -0.3826834, 0.7)
     };
 
-    // Moments are centered at (cI, cPW) so the center tap contributes 0 and high-nit HDR keeps full fp32 precision
+    // Moments are centered at cI so the center tap contributes 0 and high-nit HDR keeps full fp32 precision
     float sumW = 0.5 * cPW.a;
-    float3 sI = 0.0, sP = 0.0;
+    float3 sI = 0.0;
     float3 sII_d = 0.0, sII_o = 0.0;
-    float3 sIP0 = 0.0, sIP1 = 0.0, sIP2 = 0.0;
-    float3 minP = cPW.rgb, maxP = cPW.rgb;
-    float3 maxDrop = (cI > 1e-4) ? saturate(-cPW.rgb * rcp(max(cI, 1e-4))) : float3(0.0, 0.0, 0.0);
     float3 minNbrI = 65504.0, maxNbrI = -65504.0;
 
     [loop]
@@ -216,30 +213,19 @@ float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cP
     {
         float2 suv = uv + cRing[i].xy * radUv;
         float3 Ik = tex2Dlod(sSD_Polarizer_I, float4(suv, 0.0, 0.0)).rgb;
-        float4 pw = tex2Dlod(sWork, float4(suv, 0.0, 0.0));
-        float3 Pk = pw.rgb;
-        float3 d = Ik - cI, dp = Pk - cPW.rgb;
-        float w = cRing[i].z * pw.a;
+        float w = cRing[i].z * tex2Dlod(sWork, float4(suv, 0.0, 0.0)).a;
+        float3 d = Ik - cI;
 
-        minP = min(minP, Pk);
-        maxP = max(maxP, Pk);
-        maxDrop = max(maxDrop, (Ik > 1e-4) ? saturate(-Pk * rcp(max(Ik, 1e-4))) : float3(0.0, 0.0, 0.0));
         minNbrI = min(minNbrI, Ik);
         maxNbrI = max(maxNbrI, Ik);
-
         sumW += w;
         sI += d * w;
-        sP += dp * w;
         sII_d += (d * d) * w;
         sII_o += float3(d.r * d.g, d.r * d.b, d.g * d.b) * w;
-        sIP0 += (d.r * w) * dp;
-        sIP1 += (d.g * w) * dp;
-        sIP2 += (d.b * w) * dp;
     }
 
     float invW = rcp(max(sumW, 1e-12));
     float3 mI = sI * invW;
-    float3 mP = sP * invW;
     float3 absMI = cI + mI;
     float3 cd = sII_d * invW - mI * mI + 1e-3 * max(dot(absMI, absMI), 0.02);
     float3 co = sII_o * invW - float3(mI.r * mI.g, mI.r * mI.b, mI.g * mI.b);
@@ -251,11 +237,6 @@ float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cP
 
     float3 dI = (iEval - cI) - mI;
     float3 k = float3(dot(ir, dI), dot(ig, dI), dot(ib, dI)) * invDet;
-    float3 outP = cPW.rgb + mP + (sIP0 * k.r + sIP1 * k.g + sIP2 * k.b) * invW - dot(mI, k) * mP;
-
-    // Clamp to neighbor residual span and physical per-channel gain floor so rank-1 edges cannot overshoot
-    outP = min(clamp(outP, minP, maxP), 0.0);
-    outP = (iEval >= 0.0) ? max(outP, -maxDrop * max(iEval, 0.0)) : outP;
 
     // Gate guided blend to the interior of the ring RGB box so local extrema keep exact pointwise response
     float3 over = max(minNbrI - iEval, 0.0) + max(iEval - maxNbrI, 0.0);
@@ -263,6 +244,33 @@ float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cP
     float span = Max3(maxNbrI - minNbrI);
     float inMargin = Max3(min(iEval - minNbrI, maxNbrI - iEval));
     hullW = wBox * smoothstep(0.001, 0.012, inMargin * rcp(max(span, 1e-4)));
+
+    float3 outAcc = 0.0;
+    float3 minP = cPW.rgb, maxP = cPW.rgb;
+    float3 maxDrop = (cI > 1e-4) ? saturate(-cPW.rgb * rcp(max(cI, 1e-4))) : float3(0.0, 0.0, 0.0);
+
+    [loop]
+    for (int j = 0; j < 12; ++j)
+    {
+        float2 suv = uv + cRing[j].xy * radUv;
+        float3 Ik = tex2Dlod(sSD_Polarizer_I, float4(suv, 0.0, 0.0)).rgb;
+        float4 pw = tex2Dlod(sWork, float4(suv, 0.0, 0.0));
+        float3 Pk = pw.rgb;
+        float3 dp = Pk - cPW.rgb;
+        float w = cRing[j].z * pw.a;
+
+        minP = min(minP, Pk);
+        maxP = max(maxP, Pk);
+        maxDrop = max(maxDrop, (Ik > 1e-4) ? saturate(-Pk * rcp(max(Ik, 1e-4))) : float3(0.0, 0.0, 0.0));
+        outAcc += (w * (1.0 + dot((Ik - cI) - mI, k))) * dp;
+    }
+
+    float3 outP = cPW.rgb + outAcc * invW;
+
+    // Clamp to neighbor residual span and physical per-channel gain floor so rank-1 edges cannot overshoot
+    outP = min(clamp(outP, minP, maxP), 0.0);
+    outP = (iEval >= 0.0) ? max(outP, -maxDrop * max(iEval, 0.0)) : outP;
+
     isZero = Min3(minP) >= -1e-6;
     return outP;
 }

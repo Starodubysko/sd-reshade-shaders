@@ -51,15 +51,10 @@ texture SD_Harmony_TexH64_1 < pooled = true; > { Width = 64; Height = 64; Format
 texture SD_Harmony_TexH64_2 < pooled = true; > { Width = 64; Height = 64; Format = RGBA16F; };
 texture SD_Harmony_TexH64_3 < pooled = true; > { Width = 64; Height = 64; Format = RGBA16F; };
 
-texture SD_Harmony_TexH16_0 < pooled = true; > { Width = 16; Height = 16; Format = RGBA16F; };
-texture SD_Harmony_TexH16_1 < pooled = true; > { Width = 16; Height = 16; Format = RGBA16F; };
-texture SD_Harmony_TexH16_2 < pooled = true; > { Width = 16; Height = 16; Format = RGBA16F; };
-texture SD_Harmony_TexH16_3 < pooled = true; > { Width = 16; Height = 16; Format = RGBA16F; };
-
-texture SD_Harmony_TexH4_0 < pooled = true; > { Width = 4; Height = 4; Format = RGBA16F; };
-texture SD_Harmony_TexH4_1 < pooled = true; > { Width = 4; Height = 4; Format = RGBA16F; };
-texture SD_Harmony_TexH4_2 < pooled = true; > { Width = 4; Height = 4; Format = RGBA16F; };
-texture SD_Harmony_TexH4_3 < pooled = true; > { Width = 4; Height = 4; Format = RGBA16F; };
+texture SD_Harmony_TexH8_0 < pooled = true; > { Width = 8; Height = 8; Format = RGBA16F; };
+texture SD_Harmony_TexH8_1 < pooled = true; > { Width = 8; Height = 8; Format = RGBA16F; };
+texture SD_Harmony_TexH8_2 < pooled = true; > { Width = 8; Height = 8; Format = RGBA16F; };
+texture SD_Harmony_TexH8_3 < pooled = true; > { Width = 8; Height = 8; Format = RGBA16F; };
 
 texture SD_Harmony_TexH1_0 < pooled = true; > { Width = 1; Height = 1; Format = RGBA16F; };
 texture SD_Harmony_TexH1_1 < pooled = true; > { Width = 1; Height = 1; Format = RGBA16F; };
@@ -74,15 +69,10 @@ sampler sSD_Harmony_H64_1 { Texture = SD_Harmony_TexH64_1; AddressU = CLAMP; Add
 sampler sSD_Harmony_H64_2 { Texture = SD_Harmony_TexH64_2; AddressU = CLAMP; AddressV = CLAMP; MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = POINT; };
 sampler sSD_Harmony_H64_3 { Texture = SD_Harmony_TexH64_3; AddressU = CLAMP; AddressV = CLAMP; MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = POINT; };
 
-sampler sSD_Harmony_H16_0 { Texture = SD_Harmony_TexH16_0; AddressU = CLAMP; AddressV = CLAMP; MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = POINT; };
-sampler sSD_Harmony_H16_1 { Texture = SD_Harmony_TexH16_1; AddressU = CLAMP; AddressV = CLAMP; MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = POINT; };
-sampler sSD_Harmony_H16_2 { Texture = SD_Harmony_TexH16_2; AddressU = CLAMP; AddressV = CLAMP; MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = POINT; };
-sampler sSD_Harmony_H16_3 { Texture = SD_Harmony_TexH16_3; AddressU = CLAMP; AddressV = CLAMP; MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = POINT; };
-
-sampler sSD_Harmony_H4_0 { Texture = SD_Harmony_TexH4_0; AddressU = CLAMP; AddressV = CLAMP; MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = POINT; };
-sampler sSD_Harmony_H4_1 { Texture = SD_Harmony_TexH4_1; AddressU = CLAMP; AddressV = CLAMP; MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = POINT; };
-sampler sSD_Harmony_H4_2 { Texture = SD_Harmony_TexH4_2; AddressU = CLAMP; AddressV = CLAMP; MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = POINT; };
-sampler sSD_Harmony_H4_3 { Texture = SD_Harmony_TexH4_3; AddressU = CLAMP; AddressV = CLAMP; MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = POINT; };
+sampler sSD_Harmony_H8_0 { Texture = SD_Harmony_TexH8_0; AddressU = CLAMP; AddressV = CLAMP; MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = POINT; };
+sampler sSD_Harmony_H8_1 { Texture = SD_Harmony_TexH8_1; AddressU = CLAMP; AddressV = CLAMP; MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = POINT; };
+sampler sSD_Harmony_H8_2 { Texture = SD_Harmony_TexH8_2; AddressU = CLAMP; AddressV = CLAMP; MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = POINT; };
+sampler sSD_Harmony_H8_3 { Texture = SD_Harmony_TexH8_3; AddressU = CLAMP; AddressV = CLAMP; MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = POINT; };
 
 sampler sSD_Harmony_H1_0 { Texture = SD_Harmony_TexH1_0; AddressU = CLAMP; AddressV = CLAMP; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 sampler sSD_Harmony_H1_1 { Texture = SD_Harmony_TexH1_1; AddressU = CLAMP; AddressV = CLAMP; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
@@ -269,7 +259,8 @@ float ModularAngleDiff(float target, float current, float sym)
 float C2Knee(float x, float knee, float span)
 {
     float over = max(x - knee, 0.0);
-    return (over > 0.0) ? (knee + span * over * rsqrt(max(span * span + over * over, 1e-30))) : x;
+    float t = min(over * rcp(max(span, 1e-30)), 1e8);
+    return (over > 0.0) ? (knee + span * (t * rsqrt(1.0 + t * t))) : x;
 }
 
 float4 SanitizeBin4(float4 v)
@@ -324,14 +315,19 @@ float4 HarmonyKernel4(float4 c0, float4 s0, float csK, float snK, float w1, floa
     return exp(5.0 * (c0 - 1.0)) + w1 * exp(5.0 * (c1 - 1.0)) + w2 * exp(5.0 * (c2 - 1.0));
 }
 
-// Four bilinear taps at plus/minus 1 source texel average an exact 4x4 block
-float4 Downsample4x4(sampler s, float2 uv, float rcpSrc)
+// Sixteen bilinear taps at plus/minus 1 and plus/minus 3 source texels average an exact 8x8 block
+float4 Downsample8x8(sampler s, float2 uv, float rcpSrc)
 {
-    float4 s0 = tex2Dlod(s, float4(uv + float2(-rcpSrc, -rcpSrc), 0.0, 0.0));
-    float4 s1 = tex2Dlod(s, float4(uv + float2( rcpSrc, -rcpSrc), 0.0, 0.0));
-    float4 s2 = tex2Dlod(s, float4(uv + float2(-rcpSrc,  rcpSrc), 0.0, 0.0));
-    float4 s3 = tex2Dlod(s, float4(uv + float2( rcpSrc,  rcpSrc), 0.0, 0.0));
-    return 0.25 * (s0 + s1 + s2 + s3);
+    const float offs[4] = { -3.0, -1.0, 1.0, 3.0 };
+    float4 acc = 0.0;
+    [unroll]
+    for (int y = 0; y < 4; ++y)
+    {
+        [unroll]
+        for (int x = 0; x < 4; ++x)
+            acc += tex2Dlod(s, float4(uv + float2(offs[x], offs[y]) * rcpSrc, 0.0, 0.0));
+    }
+    return acc * (1.0 / 16.0);
 }
 
 // Push triangle off-screen in NDC when inactive or locked to a chromatic Key Color
@@ -407,34 +403,24 @@ void PS_SD_Harmony_Prepass64(float4 vpos : SV_Position, float2 texcoord : TEXCOO
     rt3 = b1215 * 16.0;
 }
 
-void PS_SD_Harmony_Down16(float4 vpos : SV_Position, float2 texcoord : TEXCOORD,
+void PS_SD_Harmony_Down8(float4 vpos : SV_Position, float2 texcoord : TEXCOORD,
     out float4 rt0 : SV_Target0, out float4 rt1 : SV_Target1,
     out float4 rt2 : SV_Target2, out float4 rt3 : SV_Target3)
 {
-    rt0 = Downsample4x4(sSD_Harmony_H64_0, texcoord, 1.0 / 64.0);
-    rt1 = Downsample4x4(sSD_Harmony_H64_1, texcoord, 1.0 / 64.0);
-    rt2 = Downsample4x4(sSD_Harmony_H64_2, texcoord, 1.0 / 64.0);
-    rt3 = Downsample4x4(sSD_Harmony_H64_3, texcoord, 1.0 / 64.0);
-}
-
-void PS_SD_Harmony_Down4(float4 vpos : SV_Position, float2 texcoord : TEXCOORD,
-    out float4 rt0 : SV_Target0, out float4 rt1 : SV_Target1,
-    out float4 rt2 : SV_Target2, out float4 rt3 : SV_Target3)
-{
-    rt0 = Downsample4x4(sSD_Harmony_H16_0, texcoord, 1.0 / 16.0);
-    rt1 = Downsample4x4(sSD_Harmony_H16_1, texcoord, 1.0 / 16.0);
-    rt2 = Downsample4x4(sSD_Harmony_H16_2, texcoord, 1.0 / 16.0);
-    rt3 = Downsample4x4(sSD_Harmony_H16_3, texcoord, 1.0 / 16.0);
+    rt0 = Downsample8x8(sSD_Harmony_H64_0, texcoord, 1.0 / 64.0);
+    rt1 = Downsample8x8(sSD_Harmony_H64_1, texcoord, 1.0 / 64.0);
+    rt2 = Downsample8x8(sSD_Harmony_H64_2, texcoord, 1.0 / 64.0);
+    rt3 = Downsample8x8(sSD_Harmony_H64_3, texcoord, 1.0 / 64.0);
 }
 
 void PS_SD_Harmony_Down1(float4 vpos : SV_Position, float2 texcoord : TEXCOORD,
     out float4 rt0 : SV_Target0, out float4 rt1 : SV_Target1,
     out float4 rt2 : SV_Target2, out float4 rt3 : SV_Target3)
 {
-    rt0 = Downsample4x4(sSD_Harmony_H4_0, texcoord, 1.0 / 4.0);
-    rt1 = Downsample4x4(sSD_Harmony_H4_1, texcoord, 1.0 / 4.0);
-    rt2 = Downsample4x4(sSD_Harmony_H4_2, texcoord, 1.0 / 4.0);
-    rt3 = Downsample4x4(sSD_Harmony_H4_3, texcoord, 1.0 / 4.0);
+    rt0 = Downsample8x8(sSD_Harmony_H8_0, texcoord, 1.0 / 8.0);
+    rt1 = Downsample8x8(sSD_Harmony_H8_1, texcoord, 1.0 / 8.0);
+    rt2 = Downsample8x8(sSD_Harmony_H8_2, texcoord, 1.0 / 8.0);
+    rt3 = Downsample8x8(sSD_Harmony_H8_3, texcoord, 1.0 / 8.0);
 }
 
 // 10x1 RGBA32F temporal state machine:
@@ -682,7 +668,7 @@ float4 PS_SD_Harmony_TemporalUpdate(float4 vpos : SV_Position, float2 texcoord :
                     {
                         float excess = ((dPhi >= 0.0) ? 1.0 : -1.0) * (absDiff - DEAD_ZONE);
                         float alpha = 1.0 - exp(-dtSec * (1.0 / 2.2));
-                        // 18 deg/s slew cap guarantees smooth cinematic transitions instead of sudden palette pops
+                        // 18 deg/s slew cap guarantees smooth transitions instead of sudden palette pops
                         float maxStep = 0.3141592654 * dtSec;
                         float step = clamp(alpha * excess, -maxStep, maxStep);
                         newPhi = WrapAngle(prevPhi + step);
@@ -902,23 +888,14 @@ technique SD_Harmony <
         RenderTarget2 = SD_Harmony_TexH64_2;
         RenderTarget3 = SD_Harmony_TexH64_3;
     }
-    pass Down16
+    pass Down8
     {
         VertexShader = VS_SD_Harmony_Analysis;
-        PixelShader = PS_SD_Harmony_Down16;
-        RenderTarget0 = SD_Harmony_TexH16_0;
-        RenderTarget1 = SD_Harmony_TexH16_1;
-        RenderTarget2 = SD_Harmony_TexH16_2;
-        RenderTarget3 = SD_Harmony_TexH16_3;
-    }
-    pass Down4
-    {
-        VertexShader = VS_SD_Harmony_Analysis;
-        PixelShader = PS_SD_Harmony_Down4;
-        RenderTarget0 = SD_Harmony_TexH4_0;
-        RenderTarget1 = SD_Harmony_TexH4_1;
-        RenderTarget2 = SD_Harmony_TexH4_2;
-        RenderTarget3 = SD_Harmony_TexH4_3;
+        PixelShader = PS_SD_Harmony_Down8;
+        RenderTarget0 = SD_Harmony_TexH8_0;
+        RenderTarget1 = SD_Harmony_TexH8_1;
+        RenderTarget2 = SD_Harmony_TexH8_2;
+        RenderTarget3 = SD_Harmony_TexH8_3;
     }
     pass Down1
     {

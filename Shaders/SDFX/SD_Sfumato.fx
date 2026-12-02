@@ -7,7 +7,7 @@ uniform int cTechnique <
     ui_type = "combo";
     ui_items = "Color\0Hybrid\0Depth\0";
     ui_label = "Technique";
-    ui_tooltip = "Color blends both 3D contours and surface detail.\nHybrid keeps full strength on 3D contours and half strength on surface detail.\nDepth limits blending to 3D contours.\nHybrid and Depth require the Generic Depth add-on. Use DisplayDepth to verify depth alignment if Depth has no effect.";
+    ui_tooltip = "Color blends both 3D contours and surface detail.\nHybrid keeps full strength on 3D contours and half strength on surface detail.\nDepth limits blending to 3D contours.\nHybrid and Depth require the Generic Depth add-on. Use DisplayDepth.fx to verify depth alignment if Depth has no effect.";
 > = 0;
 
 uniform float cAmount <

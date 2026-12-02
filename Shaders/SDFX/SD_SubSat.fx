@@ -169,20 +169,24 @@ float3 FromEdgeLin(float3 l) { return (l >= 0.0 ? float3(1.0, 1.0, 1.0) : float3
 
 float3 FetchLin(float2 uv) { return ToEdgeLin(SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(uv, 0.0, 0.0)).rgb, -65504.0, 65504.0)); }
 
+// Lift the [0, 1] ceiling smoothly when inputs exceed 1.0
+float3 LimitHeadroom(float3 linCand, float3 linBase, float3 linIn)
+{
 #if SD_IS_HDR
-// Shrink negative BT.709 excursions at least as fast as the most attenuated positive channel to stay inside BT.2020
-float3 ScaleWideGamutNeg(float3 posIn, float3 outPos, float3 neg)
-{
-    float3 posRatio = (posIn > 1e-12) ? (outPos * rcp(max(posIn, 1e-12))) : float3(1e30, 1e30, 1e30);
-    float negScale = min(Min3(posRatio), (outPos.r + outPos.g + outPos.b) * rcp(max(posIn.r + posIn.g + posIn.b, 1e-30)));
-    return outPos + neg * negScale;
-}
+    // Scale-normalized L8 norm over reference white and input stays C-infinity smooth across 1.0 and channel crossings
+    float m = max(1.0, Max3(linIn));
+    float invM = rcp(m);
+    float3 u = linIn * invM;
+    float3 u2 = u * u;
+    float3 u4 = u2 * u2;
+    float s = invM * invM;
+    float s2 = s * s;
+    float ceiling = m * sqrt(sqrt(sqrt(s2 * s2 + dot(u4, u4))));
 #else
-float3 LimitSdrHeadroom(float3 linCand, float3 linBase, float3 linIn)
-{
-    // Lift the [0, 1] ceiling smoothly when float SDR inputs exceed 1.0
     float3 ex = max(linIn - 1.0, 0.0);
-    float ceiling = 1.0 + sqrt(dot(ex, ex));
+    float e2 = dot(ex, ex);
+    float ceiling = 1.0 + e2 * rcp(sqrt(e2 + 0.01) + 0.1);
+#endif
     float3 delta = max(linCand - linBase, 0.0);
     float3 uH = delta * rcp(max(ceiling - linBase, 1e-12));
     float uMax = Max3(uH);
@@ -201,6 +205,15 @@ float3 LimitSdrHeadroom(float3 linCand, float3 linBase, float3 linIn)
         }
     }
     return linCand;
+}
+
+#if SD_IS_HDR
+// Shrink negative BT.709 excursions at least as fast as the most attenuated positive channel to stay inside BT.2020
+float3 ScaleWideGamutNeg(float3 posIn, float3 outPos, float3 neg)
+{
+    float3 posRatio = (posIn > 1e-12) ? (outPos * rcp(max(posIn, 1e-12))) : float3(1e30, 1e30, 1e30);
+    float negScale = min(Min3(posRatio), (outPos.r + outPos.g + outPos.b) * rcp(max(posIn.r + posIn.g + posIn.b, 1e-30)));
+    return outPos + neg * negScale;
 }
 #endif
 
@@ -293,9 +306,11 @@ float3 ApplySubSatCore(float3 inputCol, float rawAmt, float sep, float pLuma, fl
                 float3 posIn = max(inputCol, 0.0);
                 if (pLuma > 0.0)
                 {
-                    float3 linAbsUnused;
+                    float3 linAbs;
                     bool lumaValid;
-                    outPos = ApplyPreserveLuma(posIn, outPos, rawAmt, sep, pLuma, w, s2, linAbsUnused, lumaValid);
+                    float3 linCand = ApplyPreserveLuma(posIn, outPos, rawAmt, sep, pLuma, w, s2, linAbs, lumaValid);
+                    if (lumaValid)
+                        outPos = LimitHeadroom(linCand, linAbs, posIn);
                 }
                 result = ScaleWideGamutNeg(posIn, outPos, neg);
 #else
@@ -307,7 +322,7 @@ float3 ApplySubSatCore(float3 inputCol, float rawAmt, float sep, float pLuma, fl
                     bool lumaValid;
                     float3 linCand = ApplyPreserveLuma(linIn, linOut, rawAmt, sep, pLuma, w, s2, linAbs, lumaValid);
                     if (lumaValid)
-                        resWork = LinearToSrgb(LimitSdrHeadroom(linCand, linAbs, linIn));
+                        resWork = LinearToSrgb(LimitHeadroom(linCand, linAbs, linIn));
                 }
                 float negScale = (pLuma > 0.0)
                     ? (resWork.r + resWork.g + resWork.b) * rcp(max(color.r + color.g + color.b, 1e-30))
@@ -339,7 +354,7 @@ float3 ApplySubSatCore(float3 inputCol, float rawAmt, float sep, float pLuma, fl
                 result = linCand + neg * ((1.0 - desT) * liftGain);
 #else
                 if (pLuma < 1.0)
-                    linCand = LimitSdrHeadroom(linCand, linDes, linIn);
+                    linCand = LimitHeadroom(linCand, linDes, linIn);
                 result = LinearToSrgb(linCand) + neg * (1.0 - desT);
 #endif
             }
@@ -349,7 +364,7 @@ float3 ApplySubSatCore(float3 inputCol, float rawAmt, float sep, float pLuma, fl
     return result;
 }
 
-// Isotropic 13-tap RGB guided filter
+// Isotropic 13-tap RGB guided filter (two-pass algebraic form bounds live registers)
 float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cPW, float2 radUv, out float hullW, out bool isZero)
 {
     static const float3 cRing[12] = {
@@ -361,14 +376,10 @@ float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cP
         float3( 0.3826834, -0.9238795, 0.7), float3( 0.9238795, -0.3826834, 0.7)
     };
 
-    // Moments are centered at (cI, cPW) so the center tap contributes 0 and high-nit HDR keeps full fp32 precision
+    // Moments are centered at cI so the center tap contributes 0 and high-nit HDR keeps full fp32 precision
     float sumW = 0.5 * cPW.a;
-    float3 sI = 0.0, sP = 0.0;
+    float3 sI = 0.0;
     float3 sII_d = 0.0, sII_o = 0.0;
-    float3 sIP0 = 0.0, sIP1 = 0.0, sIP2 = 0.0;
-    float3 minP = cPW.rgb, maxP = cPW.rgb;
-    float3 minOut = cI + cPW.rgb, maxOut = cI + cPW.rgb;
-    float3 maxDrop = (cI > 1e-4) ? saturate(-cPW.rgb * rcp(max(cI, 1e-4))) : float3(0.0, 0.0, 0.0);
     float3 minNbrI = 65504.0, maxNbrI = -65504.0;
 
     [loop]
@@ -376,32 +387,19 @@ float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cP
     {
         float2 suv = uv + cRing[i].xy * radUv;
         float3 Ik = tex2Dlod(sSD_SubSat_I, float4(suv, 0.0, 0.0)).rgb;
-        float4 pw = tex2Dlod(sWork, float4(suv, 0.0, 0.0));
-        float3 Pk = pw.rgb;
-        float3 d = Ik - cI, dp = Pk - cPW.rgb;
-        float w = cRing[i].z * pw.a;
+        float w = cRing[i].z * tex2Dlod(sWork, float4(suv, 0.0, 0.0)).a;
+        float3 d = Ik - cI;
 
-        minP = min(minP, Pk);
-        maxP = max(maxP, Pk);
-        minOut = min(minOut, Ik + Pk);
-        maxOut = max(maxOut, Ik + Pk);
-        maxDrop = max(maxDrop, (Ik > 1e-4) ? saturate(-Pk * rcp(max(Ik, 1e-4))) : float3(0.0, 0.0, 0.0));
         minNbrI = min(minNbrI, Ik);
         maxNbrI = max(maxNbrI, Ik);
-
         sumW += w;
         sI += d * w;
-        sP += dp * w;
         sII_d += (d * d) * w;
         sII_o += float3(d.r * d.g, d.r * d.b, d.g * d.b) * w;
-        sIP0 += (d.r * w) * dp;
-        sIP1 += (d.g * w) * dp;
-        sIP2 += (d.b * w) * dp;
     }
 
     float invW = rcp(max(sumW, 1e-12));
     float3 mI = sI * invW;
-    float3 mP = sP * invW;
     float3 absMI = cI + mI;
     float3 cd = sII_d * invW - mI * mI + 1e-3 * max(dot(absMI, absMI), 0.02);
     float3 co = sII_o * invW - float3(mI.r * mI.g, mI.r * mI.b, mI.g * mI.b);
@@ -413,12 +411,6 @@ float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cP
 
     float3 dI = (iEval - cI) - mI;
     float3 k = float3(dot(ir, dI), dot(ig, dI), dot(ib, dI)) * invDet;
-    float3 outP = cPW.rgb + mP + (sIP0 * k.r + sIP1 * k.g + sIP2 * k.b) * invW - dot(mI, k) * mP;
-
-    // Clamp to neighbor residual and output spans plus physical gain floor so rank-1 edges cannot overshoot
-    outP = clamp(outP, minP, maxP);
-    outP = clamp(outP, minOut - iEval, maxOut - iEval);
-    outP = (iEval >= 0.0) ? max(outP, -maxDrop * max(iEval, 0.0)) : outP;
 
     // Gate guided blend to the interior of the ring RGB box so local extrema keep exact pointwise response
     float3 over = max(minNbrI - iEval, 0.0) + max(iEval - maxNbrI, 0.0);
@@ -426,6 +418,37 @@ float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cP
     float span = Max3(maxNbrI - minNbrI);
     float inMargin = Max3(min(iEval - minNbrI, maxNbrI - iEval));
     hullW = wBox * smoothstep(0.001, 0.012, inMargin * rcp(max(span, 1e-4)));
+
+    float3 outAcc = 0.0;
+    float3 minP = cPW.rgb, maxP = cPW.rgb;
+    float3 minOut = cI + cPW.rgb, maxOut = cI + cPW.rgb;
+    float3 maxDrop = (cI > 1e-4) ? saturate(-cPW.rgb * rcp(max(cI, 1e-4))) : float3(0.0, 0.0, 0.0);
+
+    [loop]
+    for (int j = 0; j < 12; ++j)
+    {
+        float2 suv = uv + cRing[j].xy * radUv;
+        float3 Ik = tex2Dlod(sSD_SubSat_I, float4(suv, 0.0, 0.0)).rgb;
+        float4 pw = tex2Dlod(sWork, float4(suv, 0.0, 0.0));
+        float3 Pk = pw.rgb;
+        float3 dp = Pk - cPW.rgb;
+        float w = cRing[j].z * pw.a;
+
+        minP = min(minP, Pk);
+        maxP = max(maxP, Pk);
+        minOut = min(minOut, Ik + Pk);
+        maxOut = max(maxOut, Ik + Pk);
+        maxDrop = max(maxDrop, (Ik > 1e-4) ? saturate(-Pk * rcp(max(Ik, 1e-4))) : float3(0.0, 0.0, 0.0));
+        outAcc += (w * (1.0 + dot((Ik - cI) - mI, k))) * dp;
+    }
+
+    float3 outP = cPW.rgb + outAcc * invW;
+
+    // Clamp to neighbor residual and output spans plus physical gain floor so rank-1 edges cannot overshoot
+    outP = clamp(outP, minP, maxP);
+    outP = clamp(outP, minOut - iEval, maxOut - iEval);
+    outP = (iEval >= 0.0) ? max(outP, -maxDrop * max(iEval, 0.0)) : outP;
+
     isZero = Max3(max(abs(minP), abs(maxP))) <= 1e-6;
     return outP;
 }
