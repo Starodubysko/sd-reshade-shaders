@@ -46,15 +46,21 @@ uniform float cThreshold <
     #define SD_SFUMATO_USE_PREPASS 1
 #endif
 
-// Half-res pooled analysis targets match SD_Polarizer/SD_SubSat through 4K while 2x2 block passes keep 1-px edge energy
-#define SD_SFUMATO_WORK_W ((BUFFER_WIDTH  + 1) / 2)
-#define SD_SFUMATO_WORK_H ((BUFFER_HEIGHT + 1) / 2)
+// Cap pooled analysis targets at 1080p equivalent through 8K while 2x2 block passes keep 1-px edge energy
+#if BUFFER_HEIGHT <= 2160
+    #define SD_SFUMATO_SCALE 2
+#else
+    #define SD_SFUMATO_SCALE 4
+#endif
+#define SD_SFUMATO_STEP (SD_SFUMATO_SCALE / 2)
+#define SD_SFUMATO_WORK_W ((BUFFER_WIDTH  + SD_SFUMATO_SCALE - 1) / SD_SFUMATO_SCALE)
+#define SD_SFUMATO_WORK_H ((BUFFER_HEIGHT + SD_SFUMATO_SCALE - 1) / SD_SFUMATO_SCALE)
 #define SD_SFUMATO_WORK_RCP float2(1.0 / (float)(SD_SFUMATO_WORK_W), 1.0 / (float)(SD_SFUMATO_WORK_H))
-#define SD_SFUMATO_UV_SCALE float2((float)(BUFFER_WIDTH) / (float)(SD_SFUMATO_WORK_W * 2), (float)(BUFFER_HEIGHT) / (float)(SD_SFUMATO_WORK_H * 2))
+#define SD_SFUMATO_UV_SCALE float2((float)(BUFFER_WIDTH) / (float)(SD_SFUMATO_WORK_W * SD_SFUMATO_SCALE), (float)(BUFFER_HEIGHT) / (float)(SD_SFUMATO_WORK_H * SD_SFUMATO_SCALE))
 
 // Target nits for scRGB and HDR10 (ITU-R BT.2408 default)
 #if BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3
-    #ifndef SD_REFERENCE_WHITE
+    #if !defined(SD_REFERENCE_WHITE)
         #define SD_REFERENCE_WHITE 203.0
     #endif
 #endif
@@ -282,10 +288,10 @@ float FetchDisparity(float2 tc)
     return SanitizeFinite(depth, 0.0, 1.0);
 }
 
-// 2e-5 floor suppresses D16_UNORM single-LSB quantization steps; 4e-5 guards empty buffers
+// 8e-6 floor suppresses D16/D24 quantization noise while preserving distant silhouettes; 4e-5 guards empty buffers
 float RelLap(float dc, float d0, float d1)
 {
-    return max(abs(d0 + d1 - 2.0 * dc) - 2e-5, 0.0) * rcp(max(dc, max(d0, d1)) + 4e-5);
+    return max(abs(d0 + d1 - 2.0 * dc) - 8e-6, 0.0) * rcp(max(dc, max(d0, d1)) + 4e-5);
 }
 
 float3 FetchWorkRgb(int2 pos)
@@ -302,10 +308,12 @@ float3 FetchWorkRgb(int2 pos)
 float3 EvalPixelStructure(float3 ul, float3 u, float3 ur, float3 l, float3 c, float3 r, float3 dl, float3 d, float3 dr)
 {
     // Weber-weighted normalization preserves shadowed edges without amplifying dark compression noise
-    float3 peak3 = max(abs(c), max(max(abs(l), abs(r)), max(abs(u), abs(d))));
+    float3 peakCross = max(abs(c), max(max(abs(l), abs(r)), max(abs(u), abs(d))));
+    float3 peakDiag = max(max(abs(ul), abs(ur)), max(abs(dl), abs(dr)));
+    float3 peak3 = max(peakCross, peakDiag);
     float scale = 0.25 * rcp(0.28 + 0.72 * Max3(peak3));
 
-    // Sobel scaled so a unit step reads 1.0 on both adjacent pixels
+    // Sobel scaled so a unit single-channel step reads 1.0 (sqrt(3) on achromatic white) on both adjacent pixels
     float3 gx = (2.0 * (r - l) + (ur - ul) + (dr - dl)) * scale;
     float3 gy = (2.0 * (d - u) + (dl - ul) + (dr - ur)) * scale;
 
@@ -321,39 +329,37 @@ float3 EvalPixelStructure(float3 ul, float3 u, float3 ur, float3 l, float3 c, fl
 float2 AlignTangent(float2 v, float2 prevDir)
 {
     float len2 = dot(v, v);
-    if (len2 <= 1e-12)
-        return prevDir;
     float r = sqrt(len2);
     float2 g = (v.x >= 0.0) ? float2(v.x + r, v.y) : float2(v.y, r - v.x);
     float gLen2 = dot(g, g);
-    if (gLen2 <= 1e-20)
-        return prevDir;
     float2 t = float2(-g.y, g.x) * rsqrt(max(gLen2, 1e-20));
-    return (dot(t, prevDir) < 0.0) ? -t : t;
+    float2 aligned = (dot(t, prevDir) < 0.0) ? -t : t;
+    return (len2 > 1e-12 && gLen2 > 1e-20) ? aligned : prevDir;
 }
 
-// Push triangle off-screen in NDC to skip rasterization when the pass is inactive
+// Positive ternary forces FXC strict lt so zero, negative and NaN cAmount cull helper passes
 void VS_SD_Sfumato_Depth(in uint id : SV_VertexID, out float4 position : SV_Position, out float2 texcoord : TEXCOORD)
 {
     PostProcessVS(id, position, texcoord);
-    if (!(cAmount > 0.0) || clamp(cTechnique, 0, 2) == 0)
-        position = float4(2.0, 2.0, 0.0, 1.0);
+    bool active = (cAmount > 0.0) && (clamp(cTechnique, 0, 2) != 0);
+    position = active ? position : float4(2.0, 2.0, 0.0, 1.0);
 }
 
 void VS_SD_Sfumato_RT(in uint id : SV_VertexID, out float4 position : SV_Position, out float2 texcoord : TEXCOORD)
 {
     PostProcessVS(id, position, texcoord);
-    if (!(cAmount > 0.0))
-        position = float4(2.0, 2.0, 0.0, 1.0);
+    position = (cAmount > 0.0) ? position : float4(2.0, 2.0, 0.0, 1.0);
 }
 
-// Twenty unique native depth fetches evaluate 1-px and 2-px stride Laplacians across the 2x2 block
+// Twenty unique native depth fetches evaluate 1-step and 2-step stride Laplacians across the 2x2 block
 float4 PS_SD_Sfumato_DepthRaw(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
 {
-    int2 base = int2(vpos.xy) * 2;
+    int2 base = int2(vpos.xy) * SD_SFUMATO_SCALE;
     float2 uv00 = (float2(base) + 0.5) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
     float2 tc00, dx, dy;
     MapDepthCoords(uv00, tc00, dx, dy);
+    dx *= (float)(SD_SFUMATO_STEP);
+    dy *= (float)(SD_SFUMATO_STEP);
 
     float2 tc01 = tc00 + dy;
     float2 tc10 = tc00 + dx;
@@ -416,34 +422,34 @@ float4 PS_SD_Sfumato_Prepass(float4 vpos : SV_Position, float2 texcoord : TEXCOO
 }
 #endif
 
-// Averages four full-resolution Di Zenzo tensors per 2x2 block to preserve 1-px edge energy at half resolution
+// Averages four Di Zenzo tensors per 2x2 block to preserve 1-px edge energy at analysis resolution
 float4 PS_SD_Sfumato_Structure(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
 {
     int2 wpos = int2(vpos.xy);
-    int2 base = wpos * 2;
+    int2 base = wpos * SD_SFUMATO_SCALE;
 
-    float3 a0 = FetchWorkRgb(base + int2(-1, -1));
-    float3 a1 = FetchWorkRgb(base + int2( 0, -1));
-    float3 a2 = FetchWorkRgb(base + int2( 1, -1));
-    float3 a3 = FetchWorkRgb(base + int2( 2, -1));
+    float3 a0 = FetchWorkRgb(base + int2(-1, -1) * SD_SFUMATO_STEP);
+    float3 a1 = FetchWorkRgb(base + int2( 0, -1) * SD_SFUMATO_STEP);
+    float3 a2 = FetchWorkRgb(base + int2( 1, -1) * SD_SFUMATO_STEP);
+    float3 a3 = FetchWorkRgb(base + int2( 2, -1) * SD_SFUMATO_STEP);
 
-    float3 b0 = FetchWorkRgb(base + int2(-1,  0));
-    float3 b1 = FetchWorkRgb(base + int2( 0,  0));
-    float3 b2 = FetchWorkRgb(base + int2( 1,  0));
-    float3 b3 = FetchWorkRgb(base + int2( 2,  0));
+    float3 b0 = FetchWorkRgb(base + int2(-1,  0) * SD_SFUMATO_STEP);
+    float3 b1 = FetchWorkRgb(base + int2( 0,  0) * SD_SFUMATO_STEP);
+    float3 b2 = FetchWorkRgb(base + int2( 1,  0) * SD_SFUMATO_STEP);
+    float3 b3 = FetchWorkRgb(base + int2( 2,  0) * SD_SFUMATO_STEP);
 
-    float3 c0 = FetchWorkRgb(base + int2(-1,  1));
-    float3 c1 = FetchWorkRgb(base + int2( 0,  1));
-    float3 c2 = FetchWorkRgb(base + int2( 1,  1));
-    float3 c3 = FetchWorkRgb(base + int2( 2,  1));
+    float3 c0 = FetchWorkRgb(base + int2(-1,  1) * SD_SFUMATO_STEP);
+    float3 c1 = FetchWorkRgb(base + int2( 0,  1) * SD_SFUMATO_STEP);
+    float3 c2 = FetchWorkRgb(base + int2( 1,  1) * SD_SFUMATO_STEP);
+    float3 c3 = FetchWorkRgb(base + int2( 2,  1) * SD_SFUMATO_STEP);
 
     float3 tensorSum = EvalPixelStructure(a0, a1, a2, b0, b1, b2, c0, c1, c2)
                      + EvalPixelStructure(a1, a2, a3, b1, b2, b3, c1, c2, c3);
 
-    float3 d0 = FetchWorkRgb(base + int2(-1,  2));
-    float3 d1 = FetchWorkRgb(base + int2( 0,  2));
-    float3 d2 = FetchWorkRgb(base + int2( 1,  2));
-    float3 d3 = FetchWorkRgb(base + int2( 2,  2));
+    float3 d0 = FetchWorkRgb(base + int2(-1,  2) * SD_SFUMATO_STEP);
+    float3 d1 = FetchWorkRgb(base + int2( 0,  2) * SD_SFUMATO_STEP);
+    float3 d2 = FetchWorkRgb(base + int2( 1,  2) * SD_SFUMATO_STEP);
+    float3 d3 = FetchWorkRgb(base + int2( 2,  2) * SD_SFUMATO_STEP);
 
     tensorSum += EvalPixelStructure(b0, b1, b2, c0, c1, c2, d0, d1, d2)
                + EvalPixelStructure(b1, b2, b3, c1, c2, c3, d1, d2, d3);
@@ -542,29 +548,35 @@ float4 PS_SD_Sfumato(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV
     float kStep = -2.0 / (n * n);
     float2 t0 = AlignTangent(tens.xy, float2(0.0, 1.0));
 
-    // Lockstep midpoint leapfrog LIC traces both half-strokes while preserving inertia across flat gaps
-    float3 sum = uCenter;
-    float wSum = 1.0;
+    // Lockstep midpoint leapfrog LIC traces both half-strokes while stopping cleanly at flat boundaries
+    float wCenter = 0.25 * (float)n;
+    float3 sum = uCenter * wCenter;
+    float wSum = wCenter;
     float2 dirPos = t0,  pPos = texcoord;
     float2 dirNeg = -t0, pNeg = texcoord;
 
     [loop]
     for (int i = 1; i <= n; ++i)
     {
-        dirPos = AlignTangent(tex2Dlod(sSD_Sfumato_C, float4((pPos + dirPos * halfStepUv) * SD_SFUMATO_UV_SCALE, 0.0, 0.0)).xy, dirPos);
-        dirNeg = AlignTangent(tex2Dlod(sSD_Sfumato_C, float4((pNeg + dirNeg * halfStepUv) * SD_SFUMATO_UV_SCALE, 0.0, 0.0)).xy, dirNeg);
+        float4 cPos = tex2Dlod(sSD_Sfumato_C, float4((pPos + dirPos * halfStepUv) * SD_SFUMATO_UV_SCALE, 0.0, 0.0));
+        float4 cNeg = tex2Dlod(sSD_Sfumato_C, float4((pNeg + dirNeg * halfStepUv) * SD_SFUMATO_UV_SCALE, 0.0, 0.0));
+        dirPos = AlignTangent(cPos.xy, dirPos);
+        dirNeg = AlignTangent(cNeg.xy, dirNeg);
         pPos += dirPos * stepUv;
         pNeg += dirNeg * stepUv;
 
         float wt = exp(kStep * (i * i));
+        float wPos = wt * smoothstep(0.0, 0.15, cPos.z);
+        float wNeg = wt * smoothstep(0.0, 0.15, cNeg.z);
+        float side = ((i & 1) != 0) ? 1.0 : -1.0;
 #if SD_SFUMATO_USE_PREPASS
-        sum += (tex2Dlod(sSD_Sfumato_A, float4(pPos + float2(-dirPos.y, dirPos.x) * crossUv, 0.0, 0.0)).rgb
-              + tex2Dlod(sSD_Sfumato_A, float4(pNeg + float2(-dirNeg.y, dirNeg.x) * crossUv, 0.0, 0.0)).rgb) * wt;
+        sum += tex2Dlod(sSD_Sfumato_A, float4(pPos + float2(-dirPos.y, dirPos.x) * (side * crossUv), 0.0, 0.0)).rgb * wPos
+             + tex2Dlod(sSD_Sfumato_A, float4(pNeg + float2(-dirNeg.y, dirNeg.x) * (side * crossUv), 0.0, 0.0)).rgb * wNeg;
 #else
-        sum += (tex2Dlod(ReShade::BackBuffer, float4(pPos + float2(-dirPos.y, dirPos.x) * crossUv, 0.0, 0.0)).rgb
-              + tex2Dlod(ReShade::BackBuffer, float4(pNeg + float2(-dirNeg.y, dirNeg.x) * crossUv, 0.0, 0.0)).rgb) * wt;
+        sum += tex2Dlod(ReShade::BackBuffer, float4(pPos + float2(-dirPos.y, dirPos.x) * (side * crossUv), 0.0, 0.0)).rgb * wPos
+             + tex2Dlod(ReShade::BackBuffer, float4(pNeg + float2(-dirNeg.y, dirNeg.x) * (side * crossUv), 0.0, 0.0)).rgb * wNeg;
 #endif
-        wSum += 2.0 * wt;
+        wSum += wPos + wNeg;
     }
     float3 stroke = sum * rcp(wSum);
 

@@ -32,6 +32,24 @@ uniform float3 cKeyColor <
     ui_tooltip = "Follows the scene automatically when set to any gray.\nPick a color to lock the palette to its hue.";
 > = float3(0.50, 0.50, 0.50);
 
+uniform float cSkinProtect <
+    ui_type = "slider";
+    ui_min = 0.00;
+    ui_max = 1.00;
+    ui_step = 0.05;
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_label = "Skin Protect";
+    ui_tooltip = "Reduces palette pull on skin tones.";
+> = 0.00;
+
+uniform bool cFreezePalette <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_label = "Freeze Palette";
+    ui_tooltip = "Holds the current automatic palette across camera moves.";
+> = false;
+
 uniform float uFrametime < source = "frametime"; >;
 uniform int uFramecount < source = "framecount"; >;
 uniform bool uScreenshot < source = "screenshot"; >;
@@ -40,7 +58,7 @@ uniform bool uScreenshot < source = "screenshot"; >;
 
 // Target nits for scRGB and HDR10 (ITU-R BT.2408 default)
 #if BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3
-    #ifndef SD_REFERENCE_WHITE
+    #if !defined(SD_REFERENCE_WHITE)
         #define SD_REFERENCE_WHITE 203.0
     #endif
 #endif
@@ -61,6 +79,10 @@ texture SD_Harmony_TexH1_1 < pooled = true; > { Width = 1; Height = 1; Format = 
 texture SD_Harmony_TexH1_2 < pooled = true; > { Width = 1; Height = 1; Format = RGBA16F; };
 texture SD_Harmony_TexH1_3 < pooled = true; > { Width = 1; Height = 1; Format = RGBA16F; };
 
+texture SD_Harmony_TexS64 < pooled = true; > { Width = 64; Height = 64; Format = R16F; };
+texture SD_Harmony_TexS8 < pooled = true; > { Width = 8; Height = 8; Format = R16F; };
+texture SD_Harmony_TexS1 < pooled = true; > { Width = 1; Height = 1; Format = R16F; };
+
 texture SD_Harmony_TexStateA { Width = 10; Height = 1; Format = RGBA32F; };
 texture SD_Harmony_TexStateB { Width = 10; Height = 1; Format = RGBA32F; };
 
@@ -78,6 +100,10 @@ sampler sSD_Harmony_H1_0 { Texture = SD_Harmony_TexH1_0; AddressU = CLAMP; Addre
 sampler sSD_Harmony_H1_1 { Texture = SD_Harmony_TexH1_1; AddressU = CLAMP; AddressV = CLAMP; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 sampler sSD_Harmony_H1_2 { Texture = SD_Harmony_TexH1_2; AddressU = CLAMP; AddressV = CLAMP; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 sampler sSD_Harmony_H1_3 { Texture = SD_Harmony_TexH1_3; AddressU = CLAMP; AddressV = CLAMP; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
+
+sampler sSD_Harmony_S64 { Texture = SD_Harmony_TexS64; AddressU = CLAMP; AddressV = CLAMP; MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = POINT; };
+sampler sSD_Harmony_S8 { Texture = SD_Harmony_TexS8; AddressU = CLAMP; AddressV = CLAMP; MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = POINT; };
+sampler sSD_Harmony_S1 { Texture = SD_Harmony_TexS1; AddressU = CLAMP; AddressV = CLAMP; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 
 sampler sSD_Harmony_StateA { Texture = SD_Harmony_TexStateA; AddressU = CLAMP; AddressV = CLAMP; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
 sampler sSD_Harmony_StateB { Texture = SD_Harmony_TexStateB; AddressU = CLAMP; AddressV = CLAMP; MinFilter = POINT; MagFilter = POINT; MipFilter = POINT; };
@@ -224,6 +250,12 @@ float KeyColorSat(float3 keyRgb)
     return (mx > 1e-6) ? ((mx - Min3(k)) / mx) : 0.0;
 }
 
+float WrapAngle(float a)
+{
+    const float TWO_PI = 6.2831853072;
+    return frac(a * (1.0 / TWO_PI) + 1.0) * TWO_PI;
+}
+
 float KeyColorHue(float3 keyRgb)
 {
     float3 lin = SrgbToLinear(SanitizeFinite(keyRgb, 0.0, 1.0));
@@ -232,21 +264,13 @@ float KeyColorHue(float3 keyRgb)
 #endif
     float3 lab = LinearToOklab(max(lin, 0.0));
     float len2 = lab.y * lab.y + lab.z * lab.z;
-    return (len2 > 1e-20) ? atan2(lab.z, lab.y) : 0.0;
+    return (len2 > 1e-20) ? WrapAngle(atan2(lab.z, lab.y)) : 0.0;
 }
 
 // Template rotational symmetry order wraps temporal deltas along the shortest equivalent palette path
 float HarmonySymmetry(int harmony)
 {
-    if (harmony == 0) return 2.0;
-    if (harmony == 3) return 3.0;
-    return 1.0;
-}
-
-float WrapAngle(float a)
-{
-    const float TWO_PI = 6.2831853072;
-    return frac(a * (1.0 / TWO_PI) + 1.0) * TWO_PI;
+    return (harmony == 0) ? 2.0 : ((harmony == 3) ? 3.0 : 1.0);
 }
 
 float ModularAngleDiff(float target, float current, float sym)
@@ -334,14 +358,15 @@ float4 Downsample8x8(sampler s, float2 uv, float rcpSrc)
 void VS_SD_Harmony_Analysis(in uint id : SV_VertexID, out float4 position : SV_Position, out float2 texcoord : TEXCOORD)
 {
     PostProcessVS(id, position, texcoord);
-    if (!(cAmount > 0.0) || KeyColorSat(cKeyColor) >= 0.04)
-        position = float4(2.0, 2.0, 0.0, 1.0);
+    bool active = (cAmount > 0.0) && (KeyColorSat(cKeyColor) < 0.04);
+    position = active ? position : float4(2.0, 2.0, 0.0, 1.0);
 }
 
-// 64x64 stratified 4x4 grid accumulating SDR/HDR-matched hue weights
+// 64x64 stratified 4x4 grid accumulating SDR/HDR-matched hue weights and skin-plausible share
 void PS_SD_Harmony_Prepass64(float4 vpos : SV_Position, float2 texcoord : TEXCOORD,
     out float4 rt0 : SV_Target0, out float4 rt1 : SV_Target1,
-    out float4 rt2 : SV_Target2, out float4 rt3 : SV_Target3)
+    out float4 rt2 : SV_Target2, out float4 rt3 : SV_Target3,
+    out float rt4 : SV_Target4)
 {
     const float PI = 3.1415926536;
     const float INV_TWO_PI = 0.1591549431;
@@ -350,6 +375,7 @@ void PS_SD_Harmony_Prepass64(float4 vpos : SV_Position, float2 texcoord : TEXCOO
     float4 b47 = 0.0;
     float4 b811 = 0.0;
     float4 b1215 = 0.0;
+    float sAcc = 0.0;
 
     [loop]
     for (int t = 0; t < 16; ++t)
@@ -393,6 +419,13 @@ void PS_SD_Harmony_Prepass64(float4 vpos : SV_Position, float2 texcoord : TEXCOO
             b47   += float4(i0 == 4,  i0 == 5,  i0 == 6,  i0 == 7)  * w0 + float4(i1 == 4,  i1 == 5,  i1 == 6,  i1 == 7)  * w1;
             b811  += float4(i0 == 8,  i0 == 9,  i0 == 10, i0 == 11) * w0 + float4(i1 == 8,  i1 == 9,  i1 == 10, i1 == 11) * w1;
             b1215 += float4(i0 == 12, i0 == 13, i0 == 14, i0 == 15) * w0 + float4(i1 == 12, i1 == 13, i1 == 14, i1 == 15) * w1;
+
+            float skGate = smoothstep(0.20, 0.28, L) * (1.0 - smoothstep(0.86, 0.94, L))
+                         * smoothstep(0.02, 0.04, C) * (1.0 - smoothstep(0.14, 0.19, C));
+            float skC = max(cos(h - 0.9250245036), 0.0);
+            float sk2 = skC * skC;
+            float sk4 = sk2 * sk2;
+            sAcc += w * skGate * (sk4 * sk4 * sk2);
         }
     }
 
@@ -401,38 +434,43 @@ void PS_SD_Harmony_Prepass64(float4 vpos : SV_Position, float2 texcoord : TEXCOO
     rt1 = b47 * 16.0;
     rt2 = b811 * 16.0;
     rt3 = b1215 * 16.0;
+    rt4 = sAcc * 16.0;
 }
 
 void PS_SD_Harmony_Down8(float4 vpos : SV_Position, float2 texcoord : TEXCOORD,
     out float4 rt0 : SV_Target0, out float4 rt1 : SV_Target1,
-    out float4 rt2 : SV_Target2, out float4 rt3 : SV_Target3)
+    out float4 rt2 : SV_Target2, out float4 rt3 : SV_Target3,
+    out float rt4 : SV_Target4)
 {
     rt0 = Downsample8x8(sSD_Harmony_H64_0, texcoord, 1.0 / 64.0);
     rt1 = Downsample8x8(sSD_Harmony_H64_1, texcoord, 1.0 / 64.0);
     rt2 = Downsample8x8(sSD_Harmony_H64_2, texcoord, 1.0 / 64.0);
     rt3 = Downsample8x8(sSD_Harmony_H64_3, texcoord, 1.0 / 64.0);
+    rt4 = Downsample8x8(sSD_Harmony_S64,   texcoord, 1.0 / 64.0).x;
 }
 
 void PS_SD_Harmony_Down1(float4 vpos : SV_Position, float2 texcoord : TEXCOORD,
     out float4 rt0 : SV_Target0, out float4 rt1 : SV_Target1,
-    out float4 rt2 : SV_Target2, out float4 rt3 : SV_Target3)
+    out float4 rt2 : SV_Target2, out float4 rt3 : SV_Target3,
+    out float rt4 : SV_Target4)
 {
     rt0 = Downsample8x8(sSD_Harmony_H8_0, texcoord, 1.0 / 8.0);
     rt1 = Downsample8x8(sSD_Harmony_H8_1, texcoord, 1.0 / 8.0);
     rt2 = Downsample8x8(sSD_Harmony_H8_2, texcoord, 1.0 / 8.0);
     rt3 = Downsample8x8(sSD_Harmony_H8_3, texcoord, 1.0 / 8.0);
+    rt4 = Downsample8x8(sSD_Harmony_S8,   texcoord, 1.0 / 8.0).x;
 }
 
 // 10x1 RGBA32F temporal state machine:
 //   texel 0: (phi, valid, harmony, cutPending)
-//   texel 1: (frameMod, energy, finalPhi in StateB, 0)
+//   texel 1: (frameMod, 0, finalPhi in StateB, 0)
 //   texels 2..5: EMA-smoothed normalized 16-bin histogram (suppresses transient occlusions and orbit jitter)
 //   texels 6..9: pre-cut raw normalized 16-bin histogram (drives exact L1 total-variation hard-cut detection)
 float4 PS_SD_Harmony_TemporalUpdate(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
 {
     // Clear valid flag while inactive or manually locked so resuming Auto always snaps cleanly
     [branch]
-    if (!(cAmount > 0.0) || KeyColorSat(cKeyColor) >= 0.04)
+    if (SanitizeFinite(cAmount, 0.0, 65504.0) <= 0.0 || KeyColorSat(cKeyColor) >= 0.04)
         return float4(0.0, 0.0, 0.0, 0.0);
 
     const float TWO_PI = 6.2831853072;
@@ -458,8 +496,7 @@ float4 PS_SD_Harmony_TemporalUpdate(float4 vpos : SV_Position, float2 texcoord :
 
     int harmony = clamp(cHarmony, 0, 3);
     float sym = HarmonySymmetry(harmony);
-    float fFrame = max((float)uFramecount, 0.0);
-    float curFrameMod = fFrame - floor(fFrame * (1.0 / FRAME_MOD)) * FRAME_MOD;
+    float curFrameMod = (float)(max(uFramecount, 0) & 65535);
 
     float4 out0 = float4(prevPhi, prevValid, prevHarmony, prevCutPending);
     float4 out1 = float4(curFrameMod, 0.0, 0.0, 0.0);
@@ -472,9 +509,9 @@ float4 PS_SD_Harmony_TemporalUpdate(float4 vpos : SV_Position, float2 texcoord :
     float4 outP811 = pr811;
     float4 outP1215 = pr1215;
 
-    // Freeze valid state during screenshot capture
+    // Freeze valid state during screenshot capture or when Freeze Palette is enabled
     [branch]
-    if (!(uScreenshot && prevValid >= 0.5))
+    if (!((uScreenshot || cFreezePalette) && prevValid >= 0.5))
     {
         float4 h03   = SanitizeBin4(tex2Dlod(sSD_Harmony_H1_0, float4(0.5, 0.5, 0.0, 0.0)));
         float4 h47   = SanitizeBin4(tex2Dlod(sSD_Harmony_H1_1, float4(0.5, 0.5, 0.0, 0.0)));
@@ -556,21 +593,26 @@ float4 PS_SD_Harmony_TemporalUpdate(float4 vpos : SV_Position, float2 texcoord :
                     outE1215 *= invEma;
                 }
 
-                // Sublinear sqrt taming stops broad single-hue regions from overwhelming smaller subjects
-                float4 q03   = sqrt(outE03);
-                float4 q47   = sqrt(outE47);
-                float4 q811  = sqrt(outE811);
-                float4 q1215 = sqrt(outE1215);
-
                 // Exact max(cos(ang - 53 deg), 0)^10 skin anchor weights at bins 0..7 (bins 8..15 are below 1e-6)
                 const float4 SK03 = float4(0.0062335443, 0.2256171722, 0.9067725008, 0.7235572348);
                 const float4 SK47 = float4(0.1055709878, 0.0011292241, 0.0, 0.0);
-                float qSum = dot(q03 + q47 + q811 + q1215, float4(1.0, 1.0, 1.0, 1.0));
-                float qSkinShare = (dot(q03, SK03) + dot(q47, SK47)) * rcp(max(qSum, 1e-12));
-                // Soft warm and skin anchor prior engages only when a real skin cluster exists in the frame
-                float skinBoost = 1.25 * smoothstep(0.04, 0.11, qSkinShare);
-                q03 *= 1.0 + skinBoost * SK03;
-                q47 *= 1.0 + skinBoost * SK47;
+                float skinPlausible = SanitizeFinite(tex2Dlod(sSD_Harmony_S1, float4(0.5, 0.5, 0.0, 0.0)).x, 0.0, 65504.0);
+                float skinPlausibleShare = skinPlausible * invWScaled;
+                // Apply skin prior to unsmoothed bins before 3-tap smoothing so adjacent hues cannot leak into the 45 deg bin
+                float skinBoost = 5.50 * smoothstep(0.02, 0.04, skinPlausibleShare);
+                float4 b03 = outE03 * (1.0 + skinBoost * SK03);
+                float4 b47 = outE47 * (1.0 + skinBoost * SK47);
+
+                // Cyclic 3-tap pre-smoothing removes the 16-bin mid-bin sqrt ripple before sublinear taming
+                float4 s03   = 0.50 * b03      + 0.25 * float4(outE1215.w, b03.xyz)      + 0.25 * float4(b03.yzw,      b47.x);
+                float4 s47   = 0.50 * b47      + 0.25 * float4(b03.w,      b47.xyz)      + 0.25 * float4(b47.yzw,      outE811.x);
+                float4 s811  = 0.50 * outE811  + 0.25 * float4(b47.w,      outE811.xyz)  + 0.25 * float4(outE811.yzw,  outE1215.x);
+                float4 s1215 = 0.50 * outE1215 + 0.25 * float4(outE811.w,  outE1215.xyz) + 0.25 * float4(outE1215.yzw, b03.x);
+
+                float4 q03   = sqrt(s03);
+                float4 q47   = sqrt(s47);
+                float4 q811  = sqrt(s811);
+                float4 q1215 = sqrt(s1215);
 
                 // Bin cosines and sines for 0, 22.5, 45, 67.5 deg (remaining quadrants follow by 90 deg quarter-turns)
                 const float4 C1_03 = float4(1.0, 0.9238795325, 0.7071067812, 0.3826834324);
@@ -680,7 +722,7 @@ float4 PS_SD_Harmony_TemporalUpdate(float4 vpos : SV_Position, float2 texcoord :
                 }
 
                 out0 = float4(newPhi, 1.0, (float)harmony, 0.0);
-                out1 = float4(curFrameMod, totalW, 0.0, 0.0);
+                out1 = float4(curFrameMod, 0.0, 0.0, 0.0);
                 outP03 = p03;
                 outP47 = p47;
                 outP811 = p811;
@@ -718,7 +760,7 @@ float4 PS_SD_Harmony_TemporalCopy(float4 vpos : SV_Position, float2 texcoord : T
             float keyPhi = KeyColorHue(cKeyColor);
             phi = (manualMix < 1.0)
                 ? WrapAngle(phi + manualMix * ModularAngleDiff(keyPhi, phi, HarmonySymmetry(clamp(cHarmony, 0, 3))))
-                : keyPhi;
+                : WrapAngle(keyPhi);
         }
         st.z = phi;
     }
@@ -768,6 +810,20 @@ float4 PS_SD_Harmony(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV
     float effScale = (tech == 0) ? (rawAmt / (rawAmt + 0.45)) : (rawAmt / (rawAmt + 0.35));
     float lambdaEff = ((tech == 0) ? 0.75 : 0.85) * effScale;
 
+    float skinProt = SanitizeFinite(cSkinProtect, 0.0, 1.0);
+    [branch]
+    if (skinProt > 0.0)
+    {
+        float4 skS = saturate(float4(L, L, C, C) * float4(1.0 / 0.07, -1.0 / 0.08, 1.0 / 0.02, -1.0 / 0.04)
+                            + float4(-0.25 / 0.07, 0.88 / 0.08, -0.02 / 0.02, 0.18 / 0.04));
+        skS = skS * skS * (3.0 - 2.0 * skS);
+        float2 skP = skS.xy * skS.zw;
+        float skC = max(dot(lab.yz, float2(0.6018150232, 0.7986355100)) * rcp(C), 0.0);
+        float sk2 = skC * skC;
+        float sk4 = sk2 * sk2;
+        lambdaEff *= 1.0 - skinProt * (skP.x * skP.y) * (sk4 * sk4 * sk2);
+    }
+
     float dh = lambdaEff * u1;
     float hNew = h + dh;
 
@@ -794,7 +850,7 @@ float4 PS_SD_Harmony(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV
         float aAlign = saturate(-u2);
         float align = aAlign * aAlign;
         float cSq = C * C;
-        float resBand = (cSq / (cSq + 0.000036)) * exp(-cSq * (1.0 / 0.0064));
+        float resBand = (cSq / (cSq + 0.000036)) * exp(-(S * S) * (1.0 / 0.025));
         resGain = 0.55 * effScale * align * resBand;
         C1 *= 1.0 + resGain;
     }
@@ -887,6 +943,7 @@ technique SD_Harmony <
         RenderTarget1 = SD_Harmony_TexH64_1;
         RenderTarget2 = SD_Harmony_TexH64_2;
         RenderTarget3 = SD_Harmony_TexH64_3;
+        RenderTarget4 = SD_Harmony_TexS64;
     }
     pass Down8
     {
@@ -896,6 +953,7 @@ technique SD_Harmony <
         RenderTarget1 = SD_Harmony_TexH8_1;
         RenderTarget2 = SD_Harmony_TexH8_2;
         RenderTarget3 = SD_Harmony_TexH8_3;
+        RenderTarget4 = SD_Harmony_TexS8;
     }
     pass Down1
     {
@@ -905,6 +963,7 @@ technique SD_Harmony <
         RenderTarget1 = SD_Harmony_TexH1_1;
         RenderTarget2 = SD_Harmony_TexH1_2;
         RenderTarget3 = SD_Harmony_TexH1_3;
+        RenderTarget4 = SD_Harmony_TexS1;
     }
     pass TemporalUpdate
     {

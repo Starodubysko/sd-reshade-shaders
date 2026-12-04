@@ -32,17 +32,17 @@ uniform float cRadius <
 
 // Target nits for scRGB and HDR10 (ITU-R BT.2408 default)
 #if BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3
-    #ifndef SD_REFERENCE_WHITE
+    #if !defined(SD_REFERENCE_WHITE)
         #define SD_REFERENCE_WHITE 203.0
     #endif
 #endif
 
-// Normalize working blur height to 270 or below so separable Gaussian taps stay O(1) across 1080p to 8K
-#if BUFFER_HEIGHT <= 1080
+// Normalize working blur height to 338 or below so separable Gaussian taps stay O(1) across 1080p to 8K
+#if BUFFER_HEIGHT <= 1350
     #define SD_ORTON_LEVELS 0
     #define SD_ORTON_SCALE  4
     #define SD_ORTON_INT_VAR 0.171875
-#elif BUFFER_HEIGHT <= 2160
+#elif BUFFER_HEIGHT <= 2700
     #define SD_ORTON_LEVELS 1
     #define SD_ORTON_SCALE  8
     #define SD_ORTON_INT_VAR 0.605469
@@ -77,8 +77,8 @@ float3 SanitizeFinite(float3 x, float lo, float hi) { return float3(SanitizeFini
 // Guard 0 avoids log2(0) NaN while keeping zero inputs exact
 float3 SafePow(float3 x, float e) { return x > 0.0 ? pow(max(x, 1e-30), e) : float3(0.0, 0.0, 0.0); }
 
-#if BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4
-// Per-channel blending uses BT.709 primaries to match SDR
+#if BUFFER_COLOR_SPACE == 2
+// ITU-R BT.709 and BT.2020 matrices (D65 white point)
 float3 Bt709ToBt2020(float3 c)
 {
     return float3(dot(c, float3(0.6274039, 0.3292830, 0.0433131)),
@@ -111,39 +111,39 @@ float3 LinearToSrgb(float3 l)
         : 1.055 * SafePow(a, 1.0 / 2.4) - 0.055);
 }
 
-// BT.709 linear light, 1 = reference white
-float3 ToLinear709(float3 c)
+// Linear working light normalized to reference white: BT.709 in SDR, BT.2020 in HDR
+float3 ToLinearWork(float3 c)
 {
 #if BUFFER_COLOR_SPACE == 2   // scRGB
-    return c * (80.0 / max((float)(SD_REFERENCE_WHITE), 1.0));
+    return Bt709ToBt2020(c * (80.0 / max((float)(SD_REFERENCE_WHITE), 1.0)));
 #elif BUFFER_COLOR_SPACE == 3 // HDR10 (PQ)
     float3 p = SafePow(saturate(c), 1.0 / 78.84375);
     float3 lin = SafePow(max(p - 0.8359375, 0.0) / max(18.8515625 - 18.6875 * p, 1e-6), 1.0 / 0.1593017578125);
-    return Bt2020ToBt709(lin * (10000.0 / max((float)(SD_REFERENCE_WHITE), 1.0)));
+    return lin * (10000.0 / max((float)(SD_REFERENCE_WHITE), 1.0));
 #elif BUFFER_COLOR_SPACE == 4 // HLG (0.265 scene light matches BT.2408 reference white)
     float3 e = saturate(c);
     float3 scene = e <= 0.5
         ? e * e * (1.0 / 3.0)
         : (exp((e - 0.55991073) / 0.17883277) + 0.28466892) * (1.0 / 12.0);
-    return Bt2020ToBt709(scene * (1.0 / 0.265));
+    return scene * (1.0 / 0.265);
 #else                         // SDR (sRGB)
     return SrgbToLinear(c);
 #endif
 }
 
 #if SD_IS_HDR
-float3 FromLinear709(float3 l)
+float3 FromLinearWork(float3 l)
 {
 #if BUFFER_COLOR_SPACE == 2   // scRGB
-    return SanitizeFinite(l * (max((float)(SD_REFERENCE_WHITE), 1.0) / 80.0), -65504.0, 65504.0);
+    return SanitizeFinite(Bt2020ToBt709(l) * (max((float)(SD_REFERENCE_WHITE), 1.0) / 80.0), -65504.0, 65504.0);
 #elif BUFFER_COLOR_SPACE == 3 // HDR10 (PQ)
-    float3 bt2020 = saturate(Bt709ToBt2020(l) * (max((float)(SD_REFERENCE_WHITE), 1.0) / 10000.0));
+    float3 bt2020 = saturate(l * (max((float)(SD_REFERENCE_WHITE), 1.0) / 10000.0));
     float3 y = SafePow(bt2020, 0.1593017578125);
     float3 pq = SafePow((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), 78.84375);
     // Keep zero exact instead of returning the PQ offset floor
     return bt2020 > 0.0 ? pq : float3(0.0, 0.0, 0.0);
 #else                         // HLG
-    float3 scene = saturate(Bt709ToBt2020(l) * 0.265);
+    float3 scene = saturate(l * 0.265);
     return scene <= (1.0 / 12.0)
         ? sqrt(3.0 * scene)
         : 0.17883277 * log(max(12.0 * scene - 0.28466892, 1e-7)) + 0.55991073;
@@ -194,7 +194,7 @@ float3 Blur(sampler s, float2 texcoord, float2 axis)
     {
         float sigma = sqrt(varG);
         float k = -0.5 / varG;
-        int n = min((int)ceil(3.0 * sigma), 29);
+        int n = min((int)ceil(3.0 * sigma), 37);
 
         // Paired taps use bilinear filtering to fetch two weights at once
         [loop]
@@ -216,15 +216,14 @@ float3 Blur(sampler s, float2 texcoord, float2 axis)
     return sum * rcp(wSum);
 }
 
-// Push triangle off-screen in NDC to skip rasterization when the pass is inactive
+// Positive ternary forces FXC strict lt so zero, negative and NaN cAmount all cull helper passes
 void VS_SD_Orton_RT(in uint id : SV_VertexID, out float4 position : SV_Position, out float2 texcoord : TEXCOORD)
 {
     PostProcessVS(id, position, texcoord);
-    if (!(cAmount > 0.0))
-        position = float4(2.0, 2.0, 0.0, 1.0);
+    position = (cAmount > 0.0) ? position : float4(2.0, 2.0, 0.0, 1.0);
 }
 
-// 4x4 box downsample in linear light; FP16 clamp prevents overflow from unclamped float SDR inputs
+// 4x4 box downsample in linear light; clamp negatives and compress HDR peaks before blurring
 float4 PS_SD_Orton_Prepass(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
 {
     int2 base = int2(vpos.xy) * 4;
@@ -236,10 +235,14 @@ float4 PS_SD_Orton_Prepass(float4 vpos : SV_Position, float2 texcoord : TEXCOORD
     {
         [unroll]
         for (int x = 0; x < 4; x++)
-            sum += ToLinear709(SanitizeFinite(tex2Dfetch(ReShade::BackBuffer, min(base + int2(x, y), last)).rgb, -65504.0, 65504.0));
+        {
+            float3 c = max(ToLinearWork(SanitizeFinite(tex2Dfetch(ReShade::BackBuffer, min(base + int2(x, y), last)).rgb, -65504.0, 65504.0)), 0.0);
+            float3 ex = max(c - 1.0, 0.0);
+            sum += min(c, 1.0) + ex * rcp(1.0 + ex);
+        }
     }
 
-    return float4(SanitizeFinite(sum * (1.0 / 16.0), -65504.0, 65504.0), 1.0);
+    return float4(sum * (1.0 / 16.0), 1.0);
 }
 
 #if SD_ORTON_LEVELS >= 2
@@ -276,7 +279,7 @@ float4 PS_SD_Orton(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_T
         return src;
 
 #if SD_IS_HDR
-    float3 vLin = ToLinear709(SanitizeFinite(src.rgb, -65504.0, 65504.0));
+    float3 vLin = ToLinearWork(SanitizeFinite(src.rgb, -65504.0, 65504.0));
     float3 v = LinearToSrgb(vLin);
 #else
     float3 v = SanitizeFinite(src.rgb, -65504.0, 65504.0);
@@ -287,15 +290,24 @@ float4 PS_SD_Orton(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_T
     float3 blurred = Screen(LinearToSrgb(saturate(tex2D(sSD_Orton_A, rtUv).rgb)));
 
     // Sharp overexposes local blur to keep detail contrast; 3 - 2t keeps C1 continuity at 1
-    float3 exposure = clamp(cTechnique, 0, 1) == 0 ? Screen(v) : blurred;
-    float3 gain = blurred * (3.0 - 2.0 * exposure);
+    float3 gain;
+    if (cTechnique > 0)
+    {
+        gain = blurred * (3.0 - 2.0 * blurred);
+        float3 vSat = saturate(v);
+        gain -= max(gain - 1.0, 0.0) * (vSat * vSat);
+    }
+    else
+    {
+        gain = blurred * (3.0 - 2.0 * Screen(v));
+    }
 
 #if SD_IS_HDR
     // Smooth positive-sum gain avoids channel-crossing jumps while keeping BT.2020 primaries in gamut
     float3 outPosLin = SrgbToLinear(max(v, 0.0) * lerp(float3(1.0, 1.0, 1.0), gain, amt));
     float3 posLin = max(vLin, 0.0);
     float linGain = (outPosLin.r + outPosLin.g + outPosLin.b) * rcp(max(posLin.r + posLin.g + posLin.b, 1e-30));
-    return float4(FromLinear709(outPosLin + min(vLin, 0.0) * linGain), src.a);
+    return float4(FromLinearWork(outPosLin + min(vLin, 0.0) * linGain), src.a);
 #else
     return float4(v * lerp(float3(1.0, 1.0, 1.0), gain, amt), src.a);
 #endif

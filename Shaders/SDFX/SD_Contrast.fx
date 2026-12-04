@@ -34,7 +34,7 @@ uniform float cRgbMix <
 
 // Target nits for scRGB and HDR10 (ITU-R BT.2408 default)
 #if BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3
-    #ifndef SD_REFERENCE_WHITE
+    #if !defined(SD_REFERENCE_WHITE)
         #define SD_REFERENCE_WHITE 203.0
     #endif
 #endif
@@ -44,7 +44,7 @@ float SanitizeFinite(float x, float lo, float hi) { return (x >= lo) ? ((x <= hi
 
 float3 SanitizeFinite(float3 x, float lo, float hi) { return float3(SanitizeFinite(x.r, lo, hi), SanitizeFinite(x.g, lo, hi), SanitizeFinite(x.b, lo, hi)); }
 
-#if !SD_IS_HDR
+#if BUFFER_COLOR_SPACE != 2
 float Max3(float3 c) { return max(c.r, max(c.g, c.b)); }
 #endif
 
@@ -166,6 +166,7 @@ float CurveSignal(float s, float k, float p, bool isSoften)
 
     // Denominators stay at least 1.0 to avoid movc 0/0 NaN on untaken SIMD lanes
     float edge;
+    [branch]
     if (isSoften)
     {
         float d = sqrt(1.0 + 4.0 * k * u * v);
@@ -193,9 +194,12 @@ float EvalTail(float x, float m1)
 // Diffuse [0, 1] runs in sRGB signal space; values above 1.0 use a C1 monotonic specular tail
 float EvalCurve(float x, float k, float p, float m1, bool isSoften)
 {
+    float res = 0.0;
     if (x > 1.0)
-        return EvalTail(x, m1);
-    return SrgbToLinear(CurveSignal(LinearToSrgb(saturate(x)), k, p, isSoften));
+        res = EvalTail(x, m1);
+    else
+        res = SrgbToLinear(CurveSignal(LinearToSrgb(saturate(x)), k, p, isSoften));
+    return res;
 }
 
 // Vectorized 3-channel curve evaluation; negative wide-gamut channels follow lumaGain
@@ -210,6 +214,7 @@ float3 EvalCurveRgb(float3 x, float k, float p, float m1, bool isSoften, float l
     float3 absT = abs(t);
 
     float3 edge;
+    [branch]
     if (isSoften)
     {
         float3 d = sqrt(1.0 + 4.0 * k * u * v);
@@ -262,29 +267,53 @@ float4 PS_SD_Contrast(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : S
         lumaLin = lin * lumaGain;
 
 #if !SD_IS_HDR
-        // C2 headroom limiter prevents SDR clipping while passing float values above 1.0 smoothly
-        float cMax = Max3(lin);
-        float ceiling = 1.0;
         [branch]
-        if (cMax > 1.0)
-            ceiling = 1.0 + 2.0 * max(EvalTail(cMax, m1) - 1.0, 0.0);
-
-        float3 deltaAll = lumaLin - lin;
-        float3 u = max(deltaAll, 0.0) * rcp(max(ceiling - lin, 1e-12));
-        float uMax = Max3(u);
-        // U equals uMax times L4(u / uMax) which is at most uMax * 3^(1/4), so uMax at or below 0.5698 cannot exceed 0.75
-        [branch]
-        if (uMax > 0.5698)
+        if (mixVal < 1.0)
         {
-            float3 un = u * rcp(max(uMax, 1e-30));
-            float3 un2 = un * un;
-            float U = uMax * sqrt(sqrt(dot(un2, un2)));
-            const float t0 = 0.75;
-            if (U > t0)
+            // C2 headroom limiter prevents SDR clipping while passing float values above 1.0 smoothly
+            float cMax = Max3(lin);
+            float ceiling = 1.0;
+            [branch]
+            if (cMax > 1.0)
+                ceiling = max(cMax, 1.0 + 2.0 * max(EvalTail(cMax, m1) - 1.0, 0.0));
+
+            float3 deltaAll = lumaLin - lin;
+            float3 u = max(deltaAll, 0.0) * rcp(max(ceiling - lin, 1e-12));
+            float uMax = Max3(u);
+            // U equals uMax times L4(u / uMax) which is at most uMax * 3^(1/4), so uMax at or below 0.5698 cannot exceed 0.75
+            [branch]
+            if (uMax > 0.5698)
             {
-                float ec = min((U - t0) * (1.0 / (1.0 - t0)), 1e8);
-                float gCap = t0 + (1.0 - t0) * (ec * rsqrt(1.0 + ec * ec));
-                lumaLin = lin + (gCap * rcp(max(U, 1e-30))) * deltaAll;
+                float3 un = u * rcp(max(uMax, 1e-30));
+                float3 un2 = un * un;
+                float U = uMax * sqrt(sqrt(dot(un2, un2)));
+                const float t0 = 0.75;
+                if (U > t0)
+                {
+                    float ec = min((U - t0) * (1.0 / (1.0 - t0)), 1e8);
+                    float gCap = t0 + (1.0 - t0) * (ec * rsqrt(1.0 + ec * ec));
+                    lumaLin = lin + (gCap * rcp(max(U, 1e-30))) * deltaAll;
+                }
+            }
+        }
+#elif BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4
+        [branch]
+        if (mixVal < 1.0 && isSoften)
+        {
+            // Smooth C1 peak-headroom guard keeps softened HLG and PQ peaks from hard-clipping
+#if BUFFER_COLOR_SPACE == 3
+            float peakLim = 10000.0 / max((float)(SD_REFERENCE_WHITE), 1.0);
+#else
+            float peakLim = 1.0 / 0.265;
+#endif
+            float lMax = Max3(lumaLin);
+            float knee = 0.90 * peakLim;
+            if (lMax > knee)
+            {
+                float span = peakLim - knee;
+                float over = lMax - knee;
+                float capped = knee + span * (over * rcp(over + span));
+                lumaLin *= (capped * rcp(max(lMax, 1e-30)));
             }
         }
 #endif

@@ -25,7 +25,7 @@ uniform float cShadowRolloff <
 
 // Target nits for scRGB and HDR10 (ITU-R BT.2408 default)
 #if BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3
-    #ifndef SD_REFERENCE_WHITE
+    #if !defined(SD_REFERENCE_WHITE)
         #define SD_REFERENCE_WHITE 203.0
     #endif
 #endif
@@ -143,6 +143,15 @@ float3 FromEdgeLin(float3 l) { return (l >= 0.0 ? float3(1.0, 1.0, 1.0) : float3
 
 float3 FetchLin(float2 uv) { return ToEdgeLin(SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(uv, 0.0, 0.0)).rgb, -65504.0, 65504.0)); }
 
+#if SD_IS_HDR
+// Shrink negative BT.709 excursions at least as fast as the most attenuated positive channel to stay inside BT.2020
+float3 ScaleWideGamutNeg(float3 posIn, float3 outPos, float3 neg)
+{
+    float3 posRatio = (posIn > 1e-12) ? (outPos * rcp(max(posIn, 1e-12))) : float3(1.0, 1.0, 1.0);
+    return outPos + neg * Min3(posRatio);
+}
+#endif
+
 // HDR passes BT.709 linear in and out while SDR stays in signal space
 float3 ApplyPolarizerCore(float3 inputCol, float amt, float sr, out bool changed)
 {
@@ -166,8 +175,8 @@ float3 ApplyPolarizerCore(float3 inputCol, float amt, float sr, out bool changed
         float veil = cMin * rcpMax;
 
         // Attenuate red-dominant hues by 70% to protect skin and warm lighting
-        float warmth = max(work.r - max(work.g, work.b), 0.0) * rcpChroma;
-        float wSpec = 1.0 - 0.70 * warmth;
+        float rw = saturate((work.r - 0.5 * (work.g + work.b)) * rcpChroma);
+        float wSpec = 1.0 + rw * rw * (1.40 * rw - 2.10);
 
         float s2 = sat * sat;
         // Cubic-rational saturation gate (0.42^2) keeps near-neutrals clean without amplifying 8-bit pastel banding
@@ -240,13 +249,14 @@ float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cP
 
     // Gate guided blend to the interior of the ring RGB box so local extrema keep exact pointwise response
     float3 over = max(minNbrI - iEval, 0.0) + max(iEval - maxNbrI, 0.0);
-    float wBox = smoothstep(0.08, 0.015, Max3(over) * rcp(max(Max3(abs(iEval)), 0.05)));
+    float wBox = 1.0 - smoothstep(0.015, 0.08, Max3(over) * rcp(max(Max3(abs(iEval)), 0.05)));
     float span = Max3(maxNbrI - minNbrI);
     float inMargin = Max3(min(iEval - minNbrI, maxNbrI - iEval));
     hullW = wBox * smoothstep(0.001, 0.012, inMargin * rcp(max(span, 1e-4)));
 
     float3 outAcc = 0.0;
     float3 minP = cPW.rgb, maxP = cPW.rgb;
+    float3 minOut = cI + cPW.rgb, maxOut = cI + cPW.rgb;
     float3 maxDrop = (cI > 1e-4) ? saturate(-cPW.rgb * rcp(max(cI, 1e-4))) : float3(0.0, 0.0, 0.0);
 
     [loop]
@@ -256,20 +266,21 @@ float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cP
         float3 Ik = tex2Dlod(sSD_Polarizer_I, float4(suv, 0.0, 0.0)).rgb;
         float4 pw = tex2Dlod(sWork, float4(suv, 0.0, 0.0));
         float3 Pk = pw.rgb;
-        float3 dp = Pk - cPW.rgb;
-        float w = cRing[j].z * pw.a;
-
+        outAcc += (cRing[j].z * pw.a * (1.0 + dot(Ik - absMI, k))) * (Pk - cPW.rgb);
+        float3 ok = Ik + Pk;
+        minOut = min(minOut, ok);
+        maxOut = max(maxOut, ok);
         minP = min(minP, Pk);
         maxP = max(maxP, Pk);
         maxDrop = max(maxDrop, (Ik > 1e-4) ? saturate(-Pk * rcp(max(Ik, 1e-4))) : float3(0.0, 0.0, 0.0));
-        outAcc += (w * (1.0 + dot((Ik - cI) - mI, k))) * dp;
     }
 
     float3 outP = cPW.rgb + outAcc * invW;
 
-    // Clamp to neighbor residual span and physical per-channel gain floor so rank-1 edges cannot overshoot
-    outP = min(clamp(outP, minP, maxP), 0.0);
-    outP = (iEval >= 0.0) ? max(outP, -maxDrop * max(iEval, 0.0)) : outP;
+    // Clamp to neighbor residual and output spans plus physical gain floor so rank-1 edges cannot overshoot
+    outP = clamp(outP, minOut - iEval, maxOut - iEval);
+    outP = clamp(outP, minP, min(maxP, 0.0));
+    outP = (iEval >= 0.0) ? max(outP, -maxDrop * iEval) : outP;
 
     isZero = Min3(minP) >= -1e-6;
     return outP;
@@ -284,15 +295,16 @@ float4 RefineWgfPass(sampler sWork, float2 uv, float radBase, bool markZero)
     if (prev.a <= 0.98)
     {
         float3 cI = tex2Dlod(sSD_Polarizer_I, float4(uv, 0.0, 0.0)).rgb;
+        float invLuma = rcp(max(LinLuma(max(cI, 0.0)), 0.05));
         float2 radUv = (radBase * max((float)(BUFFER_HEIGHT) * (1.0 / 1080.0), 1.0)) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
 
         float hullW;
         bool isZero;
         float3 dGf = EvalLocalWgf(sWork, uv, cI, cI, prev, radUv, hullW, isZero);
-        float3 dNew = lerp(prev.rgb, dGf, hullW);
+        float3 dNew = lerp(prev.rgb, dGf, hullW * (1.0 - smoothstep(0.90, 0.98, prev.a)));
 
         // Multiplicative IRLS down-weights pixels whose residual shifted so wider passes lock onto pure endpoints
-        float relShift = LinLuma(abs(dNew - prev.rgb)) * rcp(max(LinLuma(max(cI, 0.0)), 0.05));
+        float relShift = LinLuma(abs(dNew - prev.rgb)) * invLuma;
         res = (markZero && isZero)
             ? float4(0.0, 0.0, 0.0, 1.0)
             : float4(dNew, prev.a * rcp(1.0 + 100.0 * relShift * relShift + 20.0 * relShift));
@@ -301,12 +313,11 @@ float4 RefineWgfPass(sampler sWork, float2 uv, float radBase, bool markZero)
     return res;
 }
 
-// Push triangle off-screen in NDC to skip helper passes when cAmount is zero or negative
+// Positive ternary forces FXC strict lt so zero, negative and NaN cAmount all cull helper passes
 void VS_SD_Polarizer_RT(in uint id : SV_VertexID, out float4 position : SV_Position, out float2 texcoord : TEXCOORD)
 {
     PostProcessVS(id, position, texcoord);
-    if (!(cAmount > 0.0))
-        position = float4(2.0, 2.0, 0.0, 1.0);
+    position = (cAmount > 0.0) ? position : float4(2.0, 2.0, 0.0, 1.0);
 }
 
 void PS_SD_Polarizer_Prepass(float4 vpos : SV_Position, float2 texcoord : TEXCOORD,
@@ -314,9 +325,22 @@ void PS_SD_Polarizer_Prepass(float4 vpos : SV_Position, float2 texcoord : TEXCOO
 {
     float amt = SanitizeFinite(cAmount, 0.0, 65504.0);
     float sr = SanitizeFinite(cShadowRolloff, 0.0, 1.0);
+    float2 rcpSize = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
+    float resScale = max((float)(BUFFER_HEIGHT) * (1.0 / 1080.0), 1.0);
 
+#if SD_POLARIZER_SCALE == 4
+    float3 s00 = SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(texcoord + float2(-rcpSize.x, -rcpSize.y), 0.0, 0.0)).rgb, -65504.0, 65504.0);
+    float3 s10 = SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(texcoord + float2( rcpSize.x, -rcpSize.y), 0.0, 0.0)).rgb, -65504.0, 65504.0);
+    float3 s01 = SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(texcoord + float2(-rcpSize.x,  rcpSize.y), 0.0, 0.0)).rgb, -65504.0, 65504.0);
+    float3 s11 = SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(texcoord + float2( rcpSize.x,  rcpSize.y), 0.0, 0.0)).rgb, -65504.0, 65504.0);
+    float3 lin = 0.25 * (ToEdgeLin(s00) + ToEdgeLin(s10) + ToEdgeLin(s01) + ToEdgeLin(s11));
+#if !SD_IS_HDR
+    float3 safeSrc = 0.25 * (s00 + s10 + s01 + s11);
+#endif
+#else
     float3 safeSrc = SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(texcoord, 0.0, 0.0)).rgb, -65504.0, 65504.0);
     float3 lin = ToEdgeLin(safeSrc);
+#endif
     bool dummy;
 #if SD_IS_HDR
     float3 d0 = ApplyPolarizerCore(lin, amt, sr, dummy) - lin;
@@ -325,7 +349,7 @@ void PS_SD_Polarizer_Prepass(float4 vpos : SV_Position, float2 texcoord : TEXCOO
 #endif
 
     // Two-stride flatness prior gives weight 1 on color plateaus and near 0 on blur transition slopes
-    float2 st = float2(SD_POLARIZER_SCALE * BUFFER_RCP_WIDTH, SD_POLARIZER_SCALE * BUFFER_RCP_HEIGHT);
+    float2 st = (2.0 * resScale) * rcpSize;
     float3 nL = FetchLin(texcoord - float2(st.x, 0.0));
     float3 nR = FetchLin(texcoord + float2(st.x, 0.0));
     float3 nU = FetchLin(texcoord - float2(0.0, st.y));
@@ -352,8 +376,8 @@ void PS_SD_Polarizer_Prepass(float4 vpos : SV_Position, float2 texcoord : TEXCOO
     float wFlat = (Max3(ch) <= 1e-5 * max(Max3(abs(m5)), 1.0))
         ? 1.0
         : rcp(1.0 + 25.0 * (g2 + 0.5 * g2w) * rcp(v5 + 0.01 * max(dot(lin, lin), 0.02)));
-    outWork = float4(d0, wFlat);
-    outLin = float4(lin, 0.0);
+    outWork = float4(SanitizeFinite(d0, -65504.0, 65504.0), wFlat);
+    outLin = float4(SanitizeFinite(lin, -65504.0, 65504.0), 0.0);
 }
 
 float4 PS_SD_Polarizer_Refine1(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target { return RefineWgfPass(sSD_Polarizer_A, texcoord, 5.0, false); }
@@ -385,22 +409,24 @@ float4 PS_SD_Polarizer(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : 
     // Flat interiors with untouched weights skip the full-res guided pass and return pointwise output bit-exact
     float4 ref = tex2Dlod(sSD_Polarizer_B, float4(texcoord, 0.0, 0.0));
     [branch]
-    if (ref.a < 0.96 || Max3(abs(ref.rgb - d0)) > 1e-4)
+    if (ref.a < 0.96 || Max3(abs(ref.rgb - d0)) > max(1e-4, 2e-3 * Max3(abs(d0))))
     {
         float3 cI = tex2Dlod(sSD_Polarizer_I, float4(texcoord, 0.0, 0.0)).rgb;
-        float2 radUv = (2.0 * SD_POLARIZER_SCALE) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
+        float resScale = max((float)(BUFFER_HEIGHT) * (1.0 / 1080.0), 1.0);
+        float2 radUv = (4.0 * resScale) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
         float hullW;
         bool zeroUnused;
         float3 dFin = EvalLocalWgf(sSD_Polarizer_B, texcoord, lin, cI, ref, radUv, hullW, zeroUnused);
-        float3 dOut = lerp(d0, dFin, hullW);
-
-        if (Max3(abs(dOut - d0)) > 1e-7)
+        float3 dDelta = (dFin - d0) * hullW;
+        if (Max3(abs(dDelta)) > 1e-7)
         {
 #if SD_IS_HDR
-            oPtLin = lin + dOut;
+            oPtLin += dDelta;
+            if (Min3(lin) < 0.0)
+                oPtLin = ScaleWideGamutNeg(max(lin, 0.0), max(oPtLin, 0.0), min(lin, 0.0));
             ptChanged = true;
 #else
-            outPt = FromEdgeLin(lin + dOut);
+            outPt = FromEdgeLin(lin + d0 + dDelta);
 #endif
         }
     }

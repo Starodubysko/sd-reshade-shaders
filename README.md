@@ -5,9 +5,10 @@
 [![License](https://img.shields.io/badge/License-MPL%202.0-0969DA.svg)](LICENSE)
 
 > [!NOTE]
-> Developed with LLM assistance by someone who loves color grading far more than coding.
+> Coded by LLM agents, yet shaped and thoroughly tested by someone
+> with a love for color grading, some technical knowledge, and a dream.
 > If you spot any quirks on your setup or have feedback, feel free to hit me up on
-> [Discord](https://discord.com/users/831237483031167038), 
+> [Discord](https://discord.com/users/831237483031167038),
 > open an [issue](https://github.com/Starodubysko/sd-reshade-shaders/issues) or
 > [pull request](https://github.com/Starodubysko/sd-reshade-shaders/pulls) =)
 
@@ -15,15 +16,14 @@
 
 ## Installation
 
-Requires ReShade 5.2+ for automatic HDR color space detection; earlier versions default to SDR.
+Requires ReShade 5.2+ for automatic HDR color space detection; earlier ReShade versions default to SDR.
+Works in all modern games (DirectX 10/11/12, Vulkan and OpenGL); only older DirectX 9 games are unsupported.
 
 ### RHI
 
-[**RHI**](https://theultraplace.com/tools/rhi/) bundles this pack alongside dozens of other curated shader packs and keeps it updated automatically:
+[**RHI**](https://theultraplace.com/tools/rhi/) installs this pack alongside other curated packs and syncs repository updates into your game folders automatically:
 
 - Open **Shaders & Addons → Global Shaders** and enable **SD Shaders by Starodubysko** under **Extra**.
-
-By default, RHI checks downloaded packs on every launch, pulls repository updates and syncs changed files into managed game folders.
 
 ### Manual
 
@@ -31,11 +31,11 @@ By default, RHI checks downloaded packs on every launch, pulls repository update
 2. Copy `Shaders/SDFX` or individual `.fx` files into `reshade-shaders/Shaders`
    in your ReShade installation, usually inside the game folder.
 
-In the game, open the ReShade overlay (Home tab), enable the shaders and arrange them using the [load order](#load-order). Reload the effects if the game was already running.
+In the game, open the ReShade overlay (**Home** tab), enable the shaders and arrange them using the [load order](#load-order). Reload the effects if the game was already running.
 
 ## Shaders
 
-[SD_Umbra](#sd_umbra) · [SD_Contrast](#sd_contrast) · [SD_Polarizer](#sd_polarizer) · [SD_Harmony](#sd_harmony) · [SD_SubSat](#sd_subsat) · [SD_BleachBypass](#sd_bleachbypass) · [SD_Orton](#sd_orton) · [SD_Sfumato](#sd_sfumato)
+[`SD_Umbra`](#sd_umbra) · [`SD_Contrast`](#sd_contrast) · [`SD_Polarizer`](#sd_polarizer) · [`SD_Infrared`](#sd_infrared) · [`SD_Harmony`](#sd_harmony) · [`SD_SubSat`](#sd_subsat) · [`SD_BleachBypass`](#sd_bleachbypass) · [`SD_Orton`](#sd_orton) · [`SD_Sfumato`](#sd_sfumato)
 
 ### `SD_Umbra`
 
@@ -52,16 +52,12 @@ https://github.com/user-attachments/assets/ae2ffb47-6025-473f-96a3-54f65bbbc4ad
 
 Shadow darkening tapers off near pure black to keep fine detail visible. Saturated colors are judged by their brightest channel so vivid hues are not treated as shadows.
 
-**Techniques**
-
-- **Luma** (default) darkens RGB uniformly to keep hue and saturation.
-- **RGB** darkens each channel separately to increase saturation in shadows.
-
 **Controls**
 
 - **Amount** sets shadow darkening strength.
 - **Range** sets how far the effect extends from deep shadows toward midtones.
 - **Black Point** lowers washed-out black levels to zero; high values clip near-black detail.
+- **Channel Mix** darkens RGB uniformly at 0 and each channel separately at 1 to increase shadow saturation.
 
 </details>
 
@@ -101,12 +97,51 @@ https://github.com/user-attachments/assets/550babde-a895-4a97-8d3d-7c24047c8f2c
 <details>
 <summary>Details</summary>
 
-Cuts surface glare and deepens hazy, washed-out colors. Fully saturated colors stay unchanged, while deep shadows and red-dominant hues respond more gently.
+Cuts surface glare and deepens hazy colors. Fully saturated colors stay unchanged, while deep shadows and red-dominant hues respond more gently to protect skin tones and warm light.
 
 **Controls**
 
 - **Amount** sets polarization strength.
 - **Shadow Rolloff** reduces the effect in shadows.
+
+</details>
+
+### `SD_Infrared`
+
+> Approximates false-color and monochrome infrared filters while keeping neutral tones unchanged.
+
+<table><tr><td width="560">
+
+https://github.com/user-attachments/assets/37a016f2-612e-4a28-baaf-2bdd5c2e3865
+
+</td></tr></table>
+
+<details>
+<summary>Details</summary>
+
+Estimates near-infrared reflectance from scene hues, brightening sunlit foliage while darkening blue skies and water. Pure black and neutral grays stay unchanged (except distant haze darkened by Depth Assist or B&W split toning from Color Shift).
+
+**Controls**
+
+- **Filter** selects the infrared look:
+  - **590 nm**, **665 nm** and **720 nm** render channel-swapped false color from golden foliage to frosty white against blue skies.
+  - **720 nm (B&W)** and **850 nm (B&W)** render high-contrast monochrome with bright foliage and dark skies.
+  - **Aerochrome 1443** (default) shifts foliage to crimson, reds to gold and skies to cyan.
+  - **IR Chrome** shifts foliage to crimson while keeping skies azure and skin natural.
+
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/06c5b379-8b9e-4c0f-98a3-fd42a8b38a5e">
+    <source media="(prefers-color-scheme: light)" srcset="https://github.com/user-attachments/assets/d57d2fd3-7252-4074-9afe-4628c0659523">
+    <img width="720" alt="SD_Infrared filter presets" src="https://github.com/user-attachments/assets/06c5b379-8b9e-4c0f-98a3-fd42a8b38a5e">
+  </picture>
+
+- **Amount** sets infrared filter strength.
+- **Color Shift** rotates warm hues across gold, coral, pink and scarlet in color filters; in B&W filters, it adds subtle warm or cool split toning.
+- **Preserve Luma** lets brightness shift with the filter at 0 and restores darkened tones at 1 while keeping infrared foliage bright.
+- **Advanced / Foliage Boost** brightens green tones to approximate infrared foliage reflectance.
+- **Advanced / Darken Blues** darkens blue and cyan tones, especially clear skies and water.
+- **Advanced / Skin Glow** brightens and gently softens skin tones for an infrared portrait glow; keep at 0 for scenes without characters.
+- **Advanced / Depth Assist** (off by default) uses the depth buffer to focus blue darkening on distant skies and cut far haze. Requires ReShade's **Generic Depth** add-on; use `DisplayDepth.fx` to verify depth alignment.
 
 </details>
 
@@ -123,7 +158,7 @@ https://github.com/user-attachments/assets/a543d413-a7bf-4788-947d-2ef7a59c9108
 <details>
 <summary>Details</summary>
 
-Pulls hues toward the selected palette and softens clashing colors without shifting perceived brightness. Colors already in the palette stay unchanged, while automatic scene tracking adapts smoothly over time.
+Pulls hues toward the selected palette and softens clashing colors without shifting perceived brightness in Natural mode. Colors already in the palette stay unchanged; automatic scene tracking adapts smoothly over time.
 
 **Techniques**
 
@@ -132,16 +167,22 @@ Pulls hues toward the selected palette and softens clashing colors without shift
 
 **Controls**
 
-- **Harmony** sets the palette layout: Complementary (default, two opposite hue families), Analogous (one hue family), Split-Complementary (a main hue with two accents near its opposite) or Triadic (three evenly spaced hue families).
+- **Harmony** sets the palette layout:
+  - **Complementary** (default) pairs two opposite hue families.
+  - **Analogous** gathers hues into one family.
+  - **Split-Complementary** pairs a main hue with two accents near its opposite.
+  - **Triadic** balances three evenly spaced hue families.
 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/636b7af2-dabc-476e-aeb9-3ef7df13d2c0">
     <source media="(prefers-color-scheme: light)" srcset="https://github.com/user-attachments/assets/3404f5a1-449c-43a8-8048-70a81299cb66">
-    <img alt="SD_Harmony palette layouts" src="https://github.com/user-attachments/assets/636b7af2-dabc-476e-aeb9-3ef7df13d2c0">
+    <img width="720" alt="SD_Harmony palette layouts" src="https://github.com/user-attachments/assets/636b7af2-dabc-476e-aeb9-3ef7df13d2c0">
   </picture>
 
 - **Amount** sets harmony strength.
 - **Key Color** follows the scene automatically when set to any gray; selecting a color locks the palette to its hue.
+- **Advanced / Skin Protect** reduces palette pull on skin tones.
+- **Advanced / Freeze Palette** holds the current automatic palette across camera moves.
 
 </details>
 
@@ -158,12 +199,12 @@ https://github.com/user-attachments/assets/13d8d722-1f7a-4f67-94cc-ee16eebb9967
 <details>
 <summary>Details</summary>
 
-Unlike standard saturation, which boosts colors brighter, this effect deepens saturated colors by darkening them so vivid hues gain density without glowing or clipping. Softening desaturates and gently brightens the most vivid colors into pastels while leaving muted colors nearly unchanged.
+Unlike standard saturation, which brightens colors, **SD Subtractive Saturation** deepens vivid hues by darkening them so they gain density without glowing or clipping. Softening desaturates and gently brightens the most vivid colors into pastels while leaving muted colors nearly unchanged.
 
 **Controls**
 
 - **Amount** darkens saturated colors above 0 and softens them into pastels below 0.
-- **Separation** applies the effect evenly across channels and saturation levels at 0 and focuses on highly saturated colors at 1.
+- **Separation** applies the effect evenly across channels and saturation levels at 0 and focuses on highly saturated colors with wider channel separation at 1.
 - **Preserve Luma** lets brightness shift with the effect at 0 and preserves perceived brightness at 1.
 - **Range** sets how far the effect extends from dark toward bright colors.
 - **Highlight Rolloff** reduces the effect on bright peaks and HDR highlights.
@@ -195,7 +236,7 @@ Models silver-retention film processing, darkening saturated colors as it desatu
 **Controls**
 
 - **Amount** sets contrast and desaturation strength.
-- **Tone** leaves colors untinted at Neutral (default) or tints shadows and midtones with Cool (steel blue), Warm (amber) or Emerald (cyan-green) while keeping pure black and reference white neutral.
+- **Tone** applies no tint at **Neutral** (default) or tints shadows and midtones with **Cool** (steel blue), **Warm** (amber) or **Emerald** (cyan-green), leaving pure black and reference white untinted.
 - **Tone Amount** sets tint strength independently of Amount.
 
 </details>
@@ -213,7 +254,7 @@ https://github.com/user-attachments/assets/4ff85882-a032-497e-80b5-46c0029ec8b6
 <details>
 <summary>Details</summary>
 
-Bright areas bloom softly into their surroundings while broad shadows deepen and colors gain density. Flat areas at or above reference white stay unchanged, while small isolated highlights dim slightly against dark backgrounds.
+Bright areas bloom softly into their surroundings while broad shadows deepen and colors gain density. Flat areas at or above reference white stay unchanged; small isolated highlights dim slightly against dark backgrounds.
 
 **Techniques**
 
@@ -248,7 +289,7 @@ Blends colors along contours instead of blurring across them, softening stair-st
 - **Hybrid** keeps full strength on 3D contours and half strength on surface detail.
 - **Depth** limits blending to 3D contours.
 
-**Hybrid** and **Depth** require ReShade's **Generic Depth** add-on; use **DisplayDepth** to verify depth alignment.
+**Hybrid** and **Depth** require ReShade's **Generic Depth** add-on; use `DisplayDepth.fx` to verify depth alignment.
 
 **Controls**
 
@@ -260,31 +301,34 @@ Blends colors along contours instead of blurring across them, softening stair-st
 
 ## Load Order
 
-ReShade lists shaders alphabetically rather than by processing order. Arrange them in the order below, keeping AutoHDR, input calibration and base exposure shaders above `SD_Umbra`:
+ReShade sorts newly loaded shaders alphabetically, then runs enabled effects top to bottom. Arrange them in the order below, keeping AutoHDR, input calibration and base exposure shaders above `SD_Umbra`:
 
 | Order | Shaders | Why |
 | :--- | :--- | :--- |
 | 1 | [`SD_Umbra`](#sd_umbra) | Fixes washed-out black levels before later contrast or color curves stretch them |
 | 2 | [`SD_Contrast`](#sd_contrast) | Sets tonal contrast before color passes read shadow and highlight balance |
 | 3 | [`SD_Polarizer`](#sd_polarizer) | Cuts surface glare so later color passes read underlying hues |
-| 4 | [`SD_Harmony`](#sd_harmony) | Aligns hues before darkening or film passes mute and shift them |
-| 5 | [`SD_SubSat`](#sd_subsat) | Adjusts harmonized colors without skewing `SD_Harmony` hue detection |
-| 6 | [`SD_BleachBypass`](#sd_bleachbypass) | Applies film contrast and desaturation before glow so bloom halos are not crushed |
-| 7 | [`SD_Orton`](#sd_orton) | Blooms the graded image before sharpening restores softened micro-texture |
-| 8 | Sharpening (such as Lilium's RCAS) | Recovers micro-texture softened by `SD_Orton` |
-| 9 | [`SD_Sfumato`](#sd_sfumato) | Smooths contour aliasing and sharpening halos without getting re-sharpened |
-| 10 | Finishing passes (DoF, lens, film grain, dithering) | Keeps optical blur, grain and dithering from steering `SD_Sfumato` edge detection |
-| 11 | SDR-only effects | Prevents `[0, 1]` clamping from clipping HDR peaks and wide gamut in earlier passes |
+| 4 | [`SD_Infrared`](#sd_infrared) | Reads natural scene hues for foliage, sky and skin before later passes shift or mute them |
+| 5 | [`SD_Harmony`](#sd_harmony) | Aligns hues before darkening or film passes mute and shift them |
+| 6 | [`SD_SubSat`](#sd_subsat) (SD Subtractive Saturation) | Adjusts harmonized colors without skewing `SD_Harmony` hue detection |
+| 7 | [`SD_BleachBypass`](#sd_bleachbypass) | Applies film contrast and desaturation before glow so bloom halos are not crushed |
+| 8 | [`SD_Orton`](#sd_orton) | Blooms the graded image before sharpening restores softened micro-texture |
+| 9 | Sharpening (such as Lilium's RCAS) | Recovers micro-texture softened by `SD_Orton` |
+| 10 | [`SD_Sfumato`](#sd_sfumato) | Smooths contour aliasing and sharpening halos without getting re-sharpened |
+| 11 | Finishing passes (DoF, lens, film grain, dithering) | Keeps optical blur, grain and dithering from steering `SD_Sfumato` edge detection |
+| 12 | SDR-only effects | Prevents `[0, 1]` clamping from clipping HDR peaks and wide gamut in earlier passes |
 
 ## HDR Notes
 
-Both SDR and HDR are supported, with ReShade detecting the active color space
-and shaders adapting automatically.
+Shaders detect SDR, scRGB, HDR10 and HLG color spaces automatically via ReShade.
+Place these shaders after RenoDX, AutoHDR or Special K inverse tonemapping and before SDR-only effects.
 
 In scRGB and HDR10, all shaders target the ITU-R BT.2408 default of 203 nits.
-To match a custom reference white, set `SD_REFERENCE_WHITE=203.0`
-(replacing `203.0` with your target nits) in ReShade's Global Preprocessor Definitions.
+To match a custom reference white, set `SD_REFERENCE_WHITE` to your target nits
+(for example, `SD_REFERENCE_WHITE=250`) in ReShade's Global Preprocessor Definitions.
 HLG maps reference white to `0.265` scene linear light per ITU-R BT.2408.
+
+Several sliders support `Ctrl+Click` to enter values beyond their default range while keeping response smooth across SDR and HDR.
 
 ## Support
 

@@ -52,7 +52,7 @@ uniform float cHighlightRolloff <
 
 // Target nits for scRGB and HDR10 (ITU-R BT.2408 default)
 #if BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3
-    #ifndef SD_REFERENCE_WHITE
+    #if !defined(SD_REFERENCE_WHITE)
         #define SD_REFERENCE_WHITE 203.0
     #endif
 #endif
@@ -218,10 +218,8 @@ float3 ScaleWideGamutNeg(float3 posIn, float3 outPos, float3 neg)
 #endif
 
 // Absorbing the smooth L4 white floor deepens purity first so restoring luma does not undo subtractive darkening
-float3 ApplyPreserveLuma(float3 linIn, float3 linOut, float rawAmt, float sep, float pLuma, float w, float s2, out float3 linAbs, out bool valid)
+float3 ApplyPreserveLuma(float yIn, float yOut, float3 linOut, float rawAmt, float sep, float pLuma, float w, float s2, out float3 linAbs, out bool valid)
 {
-    float yIn = LinLuma(linIn);
-    float yOut = LinLuma(linOut);
     float s22 = s2 * s2;
     float sGate = s22 * rcp(s22 + 0.015);
 
@@ -238,19 +236,22 @@ float3 ApplyPreserveLuma(float3 linIn, float3 linOut, float rawAmt, float sep, f
         w4 = loMax * (uo.r * uo.g * uo.b) * rcp(denom);
     }
     float kAbs = (1.85 + 2.45 * sep) * rawAmt * w * pLuma * sGate;
-    linAbs = linOut - w4 * (kAbs * rcp(1.0 + kAbs));
-    float yAbs = LinLuma(linAbs);
+    float absorb = w4 * (kAbs * rcp(1.0 + kAbs));
+    linAbs = linOut - absorb;
+    float yAbs = max(yOut - absorb, 0.0);
 
-    valid = (yIn > 1e-30) && (yOut > max(1e-30, yIn * 1e-12)) && (yAbs > max(1e-30, yOut * 1e-12));
-    if (!valid)
-        return linOut;
-
-    float gFull = yIn * rcp(max(yOut, 1e-30));
-    float gLuma = (pLuma < 1.0) ? SafePow(gFull, pLuma) : gFull;
-    // Partial luma pullback offsets the Helmholtz-Kohlrausch brightness boost of purer hues
-    float hkFactor = SafePow(saturate(yAbs * rcp(max(yOut, 1e-30))), 0.20);
-    float gTot = (yOut * rcp(max(yAbs, 1e-30))) * gLuma * hkFactor;
-    return linAbs * gTot;
+    float3 res = linOut;
+    valid = (yIn > 1e-30) && (yOut > max(1e-30, yIn * 1e-24)) && (yAbs > max(1e-30, yOut * 1e-24));
+    if (valid)
+    {
+        float gFull = yIn * rcp(max(yOut, 1e-30));
+        float gLuma = (pLuma < 1.0) ? SafePow(gFull, pLuma) : gFull;
+        // Partial luma pullback offsets the Helmholtz-Kohlrausch brightness boost of purer hues
+        float hkFactor = SafePow(saturate(yAbs * rcp(max(yOut, 1e-30))), 0.20);
+        float gTot = (yOut * rcp(max(yAbs, 1e-30))) * gLuma * hkFactor;
+        res = linAbs * gTot;
+    }
+    return res;
 }
 
 // HDR passes BT.709 linear in and out while SDR stays in signal space
@@ -275,10 +276,12 @@ float3 ApplySubSatCore(float3 inputCol, float rawAmt, float sep, float pLuma, fl
         float3 u4 = u2 * u2;
 
         float w = 1.0;
+        [branch]
         if (deep > 0.0)
             w *= 1.0 - smoothstep(0.0, 1.0, (color.r + color.g + color.b) * (1.0 / 3.0) * deep * (1.60 + 1.10 * deep));
 
         // Smooth L8 peak norm tracks bright primaries in SDR and peaks in HDR without channel-crossing kinks
+        [branch]
         if (hrol > 0.0)
             w *= 1.0 - hrol * smoothstep(0.40, 1.15, cMax * sqrt(sqrt(sqrt(dot(u4, u4)))));
 
@@ -297,6 +300,7 @@ float3 ApplySubSatCore(float3 inputCol, float rawAmt, float sep, float pLuma, fl
                 float sEff = s2 * (1.0 + sep2 * (-0.20 + 0.70 * s2));
                 float3 outColor = color * rcp(1.0 + sEff * ((1.00 + 0.30 * sep + 0.55 * sep2) + 2.15 * sep * (1.0 - cRel)) * rawAmt);
                 float powK = 1.35 * sep2;
+                [branch]
                 if (powK > 0.0)
                     outColor *= SafePow(cRel, powK * rawAmt * sEff);
 
@@ -306,9 +310,11 @@ float3 ApplySubSatCore(float3 inputCol, float rawAmt, float sep, float pLuma, fl
                 float3 posIn = max(inputCol, 0.0);
                 if (pLuma > 0.0)
                 {
+                    float yIn = max(LinLuma(inputCol), 0.0);
+                    float yOut = max(LinLuma(ScaleWideGamutNeg(posIn, outPos, neg)), 0.0);
                     float3 linAbs;
                     bool lumaValid;
-                    float3 linCand = ApplyPreserveLuma(posIn, outPos, rawAmt, sep, pLuma, w, s2, linAbs, lumaValid);
+                    float3 linCand = ApplyPreserveLuma(yIn, yOut, outPos, rawAmt, sep, pLuma, w, s2, linAbs, lumaValid);
                     if (lumaValid)
                         outPos = LimitHeadroom(linCand, linAbs, posIn);
                 }
@@ -320,7 +326,7 @@ float3 ApplySubSatCore(float3 inputCol, float rawAmt, float sep, float pLuma, fl
                     float3 linOut = SrgbToLinear(resWork);
                     float3 linAbs;
                     bool lumaValid;
-                    float3 linCand = ApplyPreserveLuma(linIn, linOut, rawAmt, sep, pLuma, w, s2, linAbs, lumaValid);
+                    float3 linCand = ApplyPreserveLuma(LinLuma(linIn), LinLuma(linOut), linOut, rawAmt, sep, pLuma, w, s2, linAbs, lumaValid);
                     if (lumaValid)
                         resWork = LinearToSrgb(LimitHeadroom(linCand, linAbs, linIn));
                 }
@@ -340,19 +346,43 @@ float3 ApplySubSatCore(float3 inputCol, float rawAmt, float sep, float pLuma, fl
                 float kDes = (0.70 + 1.45 * sep) * a * sCurve;
                 float desT = w * (kDes * rcp(1.0 + kDes));
 #if SD_IS_HDR
-                float3 linIn = max(inputCol, 0.0);
+                float3 linIn = inputCol;
+                float yIn = max(LinLuma(inputCol), 0.0);
 #else
                 float3 linIn = SrgbToLinear(color);
-#endif
                 float yIn = LinLuma(linIn);
-                float3 linDes = lerp(linIn, float3(yIn, yIn, yIn), desT);
+#endif
+                // Perceptual Oklab desaturation in cube-root LMS avoids linear-RGB hue shifts on pastels
+                float3 lmsIn = float3(
+                    dot(linIn, float3(0.4122214708, 0.5363325363, 0.0514459929)),
+                    dot(linIn, float3(0.2119034982, 0.6806995452, 0.1073969566)),
+                    dot(linIn, float3(0.0883024619, 0.2817188376, 0.6299787005)));
+#if BUFFER_COLOR_SPACE == 2
+                float3 lmsC = (lmsIn >= 0.0 ? float3(1.0, 1.0, 1.0) : float3(-1.0, -1.0, -1.0)) * SafePow(abs(lmsIn), 1.0 / 3.0);
+#else
+                float3 lmsC = SafePow(lmsIn, 1.0 / 3.0);
+#endif
+                float okL = dot(lmsC, float3(0.2104542553, 0.7936177850, -0.0040720403));
+                float3 lmsDes = lerp(lmsC, float3(okL, okL, okL), desT);
+                float3 lms3 = lmsDes * lmsDes * lmsDes;
+                float3 linDes = float3(
+                    dot(lms3, float3( 4.0767416613, -3.3077115901,  0.2309699287)),
+                    dot(lms3, float3(-1.2684380041,  2.6097574004, -0.3413193963)),
+                    dot(lms3, float3(-0.0041960865, -0.7034186144,  1.7076147009)));
+#if !SD_IS_HDR
+                linDes = max(linDes, 0.0);
+#endif
+                float yDes = LinLuma(linDes);
+                if (yIn > 1e-30 && yDes > 1e-30)
+                    linDes *= yIn * rcp(yDes);
                 float kLift = (0.18 + 0.28 * sep) * a * w * sHigh * (1.0 - pLuma);
                 // Rational cap keeps exp2 finite at arbitrary Ctrl+Click negative amounts
                 float liftGain = exp2(kLift * rcp(1.0 + 0.70 * kLift));
                 float3 linCand = linDes * liftGain;
 #if SD_IS_HDR
-                result = linCand + neg * ((1.0 - desT) * liftGain);
+                result = linCand;
 #else
+                [branch]
                 if (pLuma < 1.0)
                     linCand = LimitHeadroom(linCand, linDes, linIn);
                 result = LinearToSrgb(linCand) + neg * (1.0 - desT);
@@ -414,7 +444,7 @@ float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cP
 
     // Gate guided blend to the interior of the ring RGB box so local extrema keep exact pointwise response
     float3 over = max(minNbrI - iEval, 0.0) + max(iEval - maxNbrI, 0.0);
-    float wBox = smoothstep(0.08, 0.015, Max3(over) * rcp(max(Max3(abs(iEval)), 0.05)));
+    float wBox = 1.0 - smoothstep(0.015, 0.08, Max3(over) * rcp(max(Max3(abs(iEval)), 0.05)));
     float span = Max3(maxNbrI - minNbrI);
     float inMargin = Max3(min(iEval - minNbrI, maxNbrI - iEval));
     hullW = wBox * smoothstep(0.001, 0.012, inMargin * rcp(max(span, 1e-4)));
@@ -431,15 +461,13 @@ float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cP
         float3 Ik = tex2Dlod(sSD_SubSat_I, float4(suv, 0.0, 0.0)).rgb;
         float4 pw = tex2Dlod(sWork, float4(suv, 0.0, 0.0));
         float3 Pk = pw.rgb;
-        float3 dp = Pk - cPW.rgb;
-        float w = cRing[j].z * pw.a;
-
+        outAcc += (cRing[j].z * pw.a * (1.0 + dot(Ik - absMI, k))) * (Pk - cPW.rgb);
+        float3 ok = Ik + Pk;
+        minOut = min(minOut, ok);
+        maxOut = max(maxOut, ok);
         minP = min(minP, Pk);
         maxP = max(maxP, Pk);
-        minOut = min(minOut, Ik + Pk);
-        maxOut = max(maxOut, Ik + Pk);
         maxDrop = max(maxDrop, (Ik > 1e-4) ? saturate(-Pk * rcp(max(Ik, 1e-4))) : float3(0.0, 0.0, 0.0));
-        outAcc += (w * (1.0 + dot((Ik - cI) - mI, k))) * dp;
     }
 
     float3 outP = cPW.rgb + outAcc * invW;
@@ -447,7 +475,7 @@ float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cP
     // Clamp to neighbor residual and output spans plus physical gain floor so rank-1 edges cannot overshoot
     outP = clamp(outP, minP, maxP);
     outP = clamp(outP, minOut - iEval, maxOut - iEval);
-    outP = (iEval >= 0.0) ? max(outP, -maxDrop * max(iEval, 0.0)) : outP;
+    outP = (iEval >= 0.0) ? max(outP, -maxDrop * iEval) : outP;
 
     isZero = Max3(max(abs(minP), abs(maxP))) <= 1e-6;
     return outP;
@@ -462,15 +490,16 @@ float4 RefineWgfPass(sampler sWork, float2 uv, float radBase, bool markZero)
     if (prev.a <= 0.98)
     {
         float3 cI = tex2Dlod(sSD_SubSat_I, float4(uv, 0.0, 0.0)).rgb;
+        float invLuma = rcp(max(LinLuma(max(cI, 0.0)), 0.05));
         float2 radUv = (radBase * max((float)(BUFFER_HEIGHT) * (1.0 / 1080.0), 1.0)) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
 
         float hullW;
         bool isZero;
         float3 dGf = EvalLocalWgf(sWork, uv, cI, cI, prev, radUv, hullW, isZero);
-        float3 dNew = lerp(prev.rgb, dGf, hullW);
+        float3 dNew = lerp(prev.rgb, dGf, hullW * (1.0 - smoothstep(0.90, 0.98, prev.a)));
 
         // Multiplicative IRLS down-weights pixels whose residual shifted so wider passes lock onto pure endpoints
-        float relShift = LinLuma(abs(dNew - prev.rgb)) * rcp(max(LinLuma(max(cI, 0.0)), 0.05));
+        float relShift = LinLuma(abs(dNew - prev.rgb)) * invLuma;
         res = (markZero && isZero)
             ? float4(0.0, 0.0, 0.0, 1.0)
             : float4(dNew, prev.a * rcp(1.0 + 100.0 * relShift * relShift + 20.0 * relShift));
@@ -479,12 +508,11 @@ float4 RefineWgfPass(sampler sWork, float2 uv, float radBase, bool markZero)
     return res;
 }
 
-// Push triangle off-screen in NDC to skip helper passes when cAmount is zero
+// Push triangle off-screen in NDC to skip helper passes when cAmount is 0 or NaN
 void VS_SD_SubSat_RT(in uint id : SV_VertexID, out float4 position : SV_Position, out float2 texcoord : TEXCOORD)
 {
     PostProcessVS(id, position, texcoord);
-    if (!(cAmount != 0.0))
-        position = float4(2.0, 2.0, 0.0, 1.0);
+    position = (abs(cAmount) > 0.0) ? position : float4(2.0, 2.0, 0.0, 1.0);
 }
 
 void PS_SD_SubSat_Prepass(float4 vpos : SV_Position, float2 texcoord : TEXCOORD,
@@ -495,9 +523,22 @@ void PS_SD_SubSat_Prepass(float4 vpos : SV_Position, float2 texcoord : TEXCOORD,
     float pLuma = SanitizeFinite(cPreserveLuma, 0.0, 1.0);
     float deep = 1.0 - SanitizeFinite(cRange, 0.0, 1.0);
     float hrol = SanitizeFinite(cHighlightRolloff, 0.0, 1.0);
+    float2 rcpSize = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
+    float resScale = max((float)(BUFFER_HEIGHT) * (1.0 / 1080.0), 1.0);
 
+#if SD_SUBSAT_SCALE == 4
+    float3 s00 = SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(texcoord + float2(-rcpSize.x, -rcpSize.y), 0.0, 0.0)).rgb, -65504.0, 65504.0);
+    float3 s10 = SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(texcoord + float2( rcpSize.x, -rcpSize.y), 0.0, 0.0)).rgb, -65504.0, 65504.0);
+    float3 s01 = SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(texcoord + float2(-rcpSize.x,  rcpSize.y), 0.0, 0.0)).rgb, -65504.0, 65504.0);
+    float3 s11 = SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(texcoord + float2( rcpSize.x,  rcpSize.y), 0.0, 0.0)).rgb, -65504.0, 65504.0);
+    float3 lin = 0.25 * (ToEdgeLin(s00) + ToEdgeLin(s10) + ToEdgeLin(s01) + ToEdgeLin(s11));
+#if !SD_IS_HDR
+    float3 safeSrc = 0.25 * (s00 + s10 + s01 + s11);
+#endif
+#else
     float3 safeSrc = SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(texcoord, 0.0, 0.0)).rgb, -65504.0, 65504.0);
     float3 lin = ToEdgeLin(safeSrc);
+#endif
     bool dummy;
 #if SD_IS_HDR
     float3 d0 = ApplySubSatCore(lin, rawAmt, sep, pLuma, deep, hrol, dummy) - lin;
@@ -506,7 +547,7 @@ void PS_SD_SubSat_Prepass(float4 vpos : SV_Position, float2 texcoord : TEXCOORD,
 #endif
 
     // Two-stride flatness prior gives weight 1 on color plateaus and near 0 on blur transition slopes
-    float2 st = float2(SD_SUBSAT_SCALE * BUFFER_RCP_WIDTH, SD_SUBSAT_SCALE * BUFFER_RCP_HEIGHT);
+    float2 st = (2.0 * resScale) * rcpSize;
     float3 nL = FetchLin(texcoord - float2(st.x, 0.0));
     float3 nR = FetchLin(texcoord + float2(st.x, 0.0));
     float3 nU = FetchLin(texcoord - float2(0.0, st.y));
@@ -533,8 +574,8 @@ void PS_SD_SubSat_Prepass(float4 vpos : SV_Position, float2 texcoord : TEXCOORD,
     float wFlat = (Max3(ch) <= 1e-5 * max(Max3(abs(m5)), 1.0))
         ? 1.0
         : rcp(1.0 + 25.0 * (g2 + 0.5 * g2w) * rcp(v5 + 0.01 * max(dot(lin, lin), 0.02)));
-    outWork = float4(d0, wFlat);
-    outLin = float4(lin, 0.0);
+    outWork = float4(SanitizeFinite(d0, -65504.0, 65504.0), wFlat);
+    outLin = float4(SanitizeFinite(lin, -65504.0, 65504.0), 0.0);
 }
 
 float4 PS_SD_SubSat_Refine1(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target { return RefineWgfPass(sSD_SubSat_A, texcoord, 5.0, false); }
@@ -569,16 +610,17 @@ float4 PS_SD_SubSat(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_
     // Flat interiors with untouched weights skip the full-res guided pass and return pointwise output bit-exact
     float4 ref = tex2Dlod(sSD_SubSat_B, float4(texcoord, 0.0, 0.0));
     [branch]
-    if (ref.a < 0.96 || Max3(abs(ref.rgb - d0)) > 1e-4)
+    if (ref.a < 0.96 || Max3(abs(ref.rgb - d0)) > max(1e-4, 2e-3 * Max3(abs(d0))))
     {
         float3 cI = tex2Dlod(sSD_SubSat_I, float4(texcoord, 0.0, 0.0)).rgb;
-        float2 radUv = (2.0 * SD_SUBSAT_SCALE) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
+        float resScale = max((float)(BUFFER_HEIGHT) * (1.0 / 1080.0), 1.0);
+        float2 radUv = (4.0 * resScale) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
         float hullW;
         bool zeroUnused;
         float3 dFin = EvalLocalWgf(sSD_SubSat_B, texcoord, lin, cI, ref, radUv, hullW, zeroUnused);
         float3 dOut = lerp(d0, dFin, hullW);
 #if SD_IS_HDR
-        if (Min3(lin) < 0.0)
+        if (rawAmt > 0.0 && Min3(lin) < 0.0)
         {
             float3 posLin = max(lin, 0.0);
             float3 candPos = max(posLin + ((lin >= 0.0) ? dOut : float3(0.0, 0.0, 0.0)), 0.0);

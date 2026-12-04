@@ -39,7 +39,7 @@ uniform float cToneAmount <
 
 // Target nits for scRGB and HDR10 (ITU-R BT.2408 default)
 #if BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3
-    #ifndef SD_REFERENCE_WHITE
+    #if !defined(SD_REFERENCE_WHITE)
         #define SD_REFERENCE_WHITE 203.0
     #endif
 #endif
@@ -59,7 +59,7 @@ float SafePow(float x, float e) { return x > 0.0 ? pow(max(x, 1e-30), e) : 0.0; 
 float3 SafePow(float3 x, float e) { return x > 0.0 ? pow(max(x, 1e-30), e) : float3(0.0, 0.0, 0.0); }
 #endif
 
-#if SD_IS_HDR
+#if BUFFER_COLOR_SPACE == 2
 // ITU-R BT.709 and BT.2020 conversions (D65 white point)
 float3 Bt709ToBt2020(float3 c)
 {
@@ -67,7 +67,9 @@ float3 Bt709ToBt2020(float3 c)
                   dot(c, float3(0.0690973, 0.9195404, 0.0113623)),
                   dot(c, float3(0.0163914, 0.0880133, 0.8955953)));
 }
+#endif
 
+#if SD_IS_HDR
 float3 Bt2020ToBt709(float3 c)
 {
     return float3(dot(c, float3( 1.6604910, -0.5876411, -0.0728499)),
@@ -188,8 +190,7 @@ float EvalTail(float y, float m1, float k)
 // Analytical zero-limit slope keeps dim shadows positive and continuous below the key floor
 float SlopeZero(float effAmt, int tech)
 {
-    if (tech == 0) return 1.0 - effAmt * 0.44;
-    return rcp(1.0 + ((tech == 1) ? 1.55 : 2.65) * effAmt);
+    return (tech == 0) ? (1.0 - effAmt * 0.44) : rcp(1.0 + ((tech == 1) ? 1.55 : 2.65) * effAmt);
 }
 
 float TailSlope(float effAmt, int tech)
@@ -199,46 +200,46 @@ float TailSlope(float effAmt, int tech)
 
 float EvalCurve(float y, float effAmt, int tech)
 {
-    if (y <= 0.0)
-        return 0.0;
-    [branch]
-    if (tech == 3)
-        return y;
-
+    float res = 0.0;
     [branch]
     if (y > 1.0)
-        return EvalTail(y, TailSlope(effAmt, tech), 0.75);
-
-    float s = LinearToSrgb(y);
-    float u = 1.0 - s;
-    float sOut;
-
-    [branch]
-    if (tech == 0) // Subtle: protective toe slope with gentle upper-mid contrast
     {
-        float k = 1.0 + 0.85 * effAmt;
-        float sp = SafePow(s, k);
-        float qp = SafePow(u * (0.52 / 0.48), k);
-        float sumP = sp + qp;
-        float sc = (sumP > 0.0) ? (sp / max(sumP, 1e-30)) : 0.0;
-        sOut = lerp(s, sc, effAmt * 0.44);
+        res = EvalTail(y, TailSlope(effAmt, tech), 0.75);
     }
-    else [branch] if (tech == 1) // Balanced: rational toe darkening with mild upper-mid slope reduction
+    else
     {
-        float B = 0.50 * effAmt;
-        float D = 1.55 * effAmt;
-        sOut = s * (1.0 + B * s * u) / (1.0 + D * u * u);
-    }
-    else // Intense: deep shadow toe and upper-mid boost with highlight slope flattening
-    {
-        float B = 0.60 * effAmt;
-        float D = 2.65 * effAmt;
-        float M = 2.15 * effAmt;
-        float denom = 1.0 + D * (0.50 * u * u + 0.50 * u * u * u);
-        sOut = s * (1.0 + B * s * u + M * s * s * u * u) / denom;
-    }
+        float s = LinearToSrgb(y);
+        float u = 1.0 - s;
+        float sOut;
 
-    return SrgbToLinear(sOut);
+        [branch]
+        if (tech == 0) // Subtle: protective toe slope with gentle upper-mid contrast
+        {
+            float k = 1.0 + 0.85 * effAmt;
+            float sp = SafePow(s, k);
+            float qp = SafePow(u * (0.52 / 0.48), k);
+            float sumP = sp + qp;
+            float sc = (sumP > 0.0) ? (sp / max(sumP, 1e-30)) : 0.0;
+            sOut = lerp(s, sc, effAmt * 0.44);
+        }
+        else [branch] if (tech == 1) // Balanced: rational toe darkening with mild upper-mid slope reduction
+        {
+            float B = 0.50 * effAmt;
+            float D = 1.55 * effAmt;
+            sOut = s * (1.0 + B * s * u) / (1.0 + D * u * u);
+        }
+        else // Intense: deep shadow toe and upper-mid boost with highlight slope flattening
+        {
+            float B = 0.60 * effAmt;
+            float D = 2.65 * effAmt;
+            float M = 2.15 * effAmt;
+            float denom = 1.0 + D * (0.50 * u * u + 0.50 * u * u * u);
+            sOut = s * (1.0 + B * s * u + M * s * s * u * u) / denom;
+        }
+
+        res = SrgbToLinear(sOut);
+    }
+    return res;
 }
 
 float Overdrive(float x)
@@ -249,47 +250,59 @@ float Overdrive(float x)
 
 float3 ApplyToneCast(float3 cWork, float yWork, float effTone, int toneMode)
 {
-    if (toneMode == 0 || yWork <= 0.0)
-        return cWork;
-
-    float s = LinearToSrgb(saturate(yWork));
-    float3 shadowTint;
-    float3 midTint;
-    float shExp = 1.65;
-    float wMidScale = 0.70;
-    float wShScale = 0.92;
-
-    // Luminance-normalized BT.709 shadow and midtone multipliers (transformed to BT.2020 in HDR)
-    if (toneMode == 1) // Cool: steel cobalt-cyan tint
+    float3 res = cWork;
+    if (yWork > 0.0)
     {
-        shadowTint = float3(0.78427, 1.01743, 1.46256);
-        midTint    = float3(0.93448, 1.00558, 1.13763);
-    }
-    else if (toneMode == 2) // Warm: selenium-amber tint
-    {
-        shadowTint = float3(1.22587, 0.97291, 0.60321);
-        midTint    = float3(1.07260, 0.99315, 0.85411);
-    }
-    else // Emerald: cyan-green shadow tint (all modes taper to 1.0 at reference white and above)
-    {
-        shadowTint = float3(0.61937, 1.11060, 1.02517);
-        midTint    = float3(1.00291, 1.01274, 0.86525);
-        shExp = 2.10;
-        wMidScale = 0.65;
-        wShScale = 0.90;
-    }
+        float s = LinearToSrgb(saturate(yWork));
+        float3 shadowTint;
+        float3 midTint;
+        float shExp = 1.65;
+        float wMidScale = 0.70;
+        float wShScale = 0.92;
 
+        // Luminance-normalized shadow and midtone multipliers (pre-baked in BT.2020 for HDR)
+        if (toneMode == 1) // Cool: steel cobalt-cyan tint
+        {
 #if SD_IS_HDR
-    shadowTint = Bt709ToBt2020(shadowTint);
-    midTint    = Bt709ToBt2020(midTint);
+            shadowTint = float3(0.89042, 1.00638, 1.41226);
+            midTint    = float3(0.96669, 1.00217, 1.12268);
+#else
+            shadowTint = float3(0.78427, 1.01743, 1.46256);
+            midTint    = float3(0.93448, 1.00558, 1.13763);
 #endif
+        }
+        else if (toneMode == 2) // Warm: selenium-amber tint
+        {
+#if SD_IS_HDR
+            shadowTint = float3(1.11561, 0.98619, 0.64595);
+            midTint    = float3(1.03697, 0.99706, 0.86993);
+#else
+            shadowTint = float3(1.22587, 0.97291, 0.60321);
+            midTint    = float3(1.07260, 0.99315, 0.85411);
+#endif
+        }
+        else // Emerald: cyan-green shadow tint (all modes taper to 1.0 at reference white and above)
+        {
+#if SD_IS_HDR
+            shadowTint = float3(0.79870, 1.07569, 1.02604);
+            midTint    = float3(1.00018, 1.01038, 0.88049);
+#else
+            shadowTint = float3(0.61937, 1.11060, 1.02517);
+            midTint    = float3(1.00291, 1.01274, 0.86525);
+#endif
+            shExp = 2.10;
+            wMidScale = 0.65;
+            wShScale = 0.90;
+        }
 
-    float u = 1.0 - s;
-    float wSh = SafePow(u, shExp);
-    float wMid = 4.0 * s * u * u;
-    float3 combined = lerp(float3(1.0, 1.0, 1.0), midTint, saturate(wMid * wMidScale));
-    combined = lerp(combined, shadowTint, saturate(wSh * wShScale));
-    return cWork * lerp(float3(1.0, 1.0, 1.0), combined, effTone);
+        float u = 1.0 - s;
+        float wSh = SafePow(u, shExp);
+        float wMid = 4.0 * s * u * u;
+        float3 combined = lerp(float3(1.0, 1.0, 1.0), midTint, saturate(wMid * wMidScale));
+        combined = lerp(combined, shadowTint, saturate(wSh * wShScale));
+        res = cWork * lerp(float3(1.0, 1.0, 1.0), combined, effTone);
+    }
+    return res;
 }
 
 // Smooth C1 cap above 0.86 prevents overdrive desaturation from hard-clipping at 1.0
@@ -351,11 +364,18 @@ float4 PS_SD_BleachBypass(float4 vpos : SV_Position, float2 texcoord : TEXCOORD)
         float darken;
 
         [branch]
-        if (tech == 0) // Subtle: asymmetric BT.709 hue gate protecting amber and skin tones
+        if (tech == 0) // Subtle: opponent-chroma lobes protecting amber and skin tones while muting green and cyan
         {
-            float invChroma = (chroma7 > 1e-5 * c7Max) ? rcp(max(chroma7, 1e-12)) : 0.0;
-            float warmHue = saturate((c709.r - c709.g) * invChroma) * saturate((c709.r - c709.b) * invChroma);
-            float greenHue = saturate((c709.g - c709.b) * invChroma) * saturate((c709.g - c709.r) * invChroma + 0.15);
+            float chW = chroma7 * chroma7 * rcp(chroma7 * chroma7 + 1e-8 * c7Max * c7Max + 1e-12);
+            float xc = (c709.r - c709.g) * 0.70710678;
+            float yc = (c709.r + c709.g - 2.0 * c709.b) * 0.40824829;
+            float invR = rsqrt(xc * xc + yc * yc + 1e-12);
+            float ux = xc * invR;
+            float uy = yc * invR;
+            float cWarm = saturate(0.7431448 * ux + 0.6691306 * uy);
+            float warmHue = chW * cWarm * exp(3.5 * (cWarm - 1.0));
+            float cGC = saturate(-ux);
+            float greenHue = chW * cGC * exp(2.0 * (cGC - 1.0));
             float hueMod = 1.0 - 0.42 * warmHue + 0.18 * greenHue;
 
             desat = saturate(0.58 * hueMod * effAmt * (1.0 - 0.16 * smoothstep(0.65, 1.0, sLuma)));
