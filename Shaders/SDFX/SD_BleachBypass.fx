@@ -251,9 +251,9 @@ float Overdrive(float x)
 float3 ApplyToneCast(float3 cWork, float yWork, float effTone, int toneMode)
 {
     float3 res = cWork;
-    if (yWork > 0.0)
+    if (yWork > 0.0 && yWork < 1.0)
     {
-        float s = LinearToSrgb(saturate(yWork));
+        float s = LinearToSrgb(yWork);
         float3 shadowTint;
         float3 midTint;
         float shExp = 1.65;
@@ -348,7 +348,7 @@ float4 PS_SD_BleachBypass(float4 vpos : SV_Position, float2 texcoord : TEXCOORD)
             float key = sqrt(0.5 * dot(pos709, pos709) * (1.0 / 3.0) + 0.5 * yPos * yPos);
             [branch]
             if (key > 1e-12)
-                gain = EvalCurve(key, effAmt, tech) / key;
+                gain = EvalCurve(key, effAmt, tech) / max(key, 1e-12);
             else
                 gain = SlopeZero(effAmt, tech);
         }

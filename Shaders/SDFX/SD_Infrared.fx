@@ -462,7 +462,7 @@ float3 ApplyPreserveLuma(float3 posIn, float3 outRgb, float pLuma)
 }
 
 // Orthonormal 2D opponent cues (134 deg asymmetric foliage, -102 deg blue sky and dark water)
-void EvalSpectralCues(float3 c, out float S, out float rc2, out float ux, out float uy, out float Y, out float wFol, out float wBlue, out float wWat)
+void EvalSpectralCues(float3 c, out float S, out float rc2, out float ux, out float uy, out float wFol, out float wBlue, out float wWat)
 {
     S = c.r + c.g + c.b;
 #if SD_IS_HDR
@@ -480,7 +480,7 @@ void EvalSpectralCues(float3 c, out float S, out float rc2, out float ux, out fl
     float invRc = rsqrt(rc2 + 1e-8);
     ux = xc * invRc;
     uy = yc * invRc;
-    Y = WorkLuma(c);
+    float Y = WorkLuma(c);
 
     // Asymmetric foliage lobe keeps warm side narrow while easing cyan-green bokeh transitions
     float cFol = -0.6946584 * ux + 0.7193398 * uy;
@@ -542,8 +542,8 @@ float EvalEdgePairSqN(float3 sqP, float sqN, float3 sA, float3 sB, float woodAmt
         {
             float3 sSide = (side == 0) ? sA : sB;
             float3 pSide = sSide * sSide;
-            float sSum, rc2S, uxS, uyS, yS, wfS, wbS, wwS;
-            EvalSpectralCues(pSide, sSum, rc2S, uxS, uyS, yS, wfS, wbS, wwS);
+            float sSum, rc2S, uxS, uyS, wfS, wbS, wwS;
+            EvalSpectralCues(pSide, sSum, rc2S, uxS, uyS, wfS, wbS, wwS);
             maxWf = max(maxWf, wfS);
             float nS = EvalNirScalar(pSide, sSum, wfS, wbS, wwS, woodAmt, skyAmt, skyScale);
             sqMix += ((side == 0) ? (1.0 - t) : t) * sqrt(max(nS, 0.0));
@@ -579,7 +579,9 @@ float4 PS_SD_Infrared(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : S
 
     float3 posWork = posIn;
     float mSky = 0.0;
+#if !__RESHADE_PERFORMANCE_MODE__
     [branch]
+#endif
     if (cDepthAssist)
     {
         float z = FetchLinearizedDepth(texcoord);
@@ -607,8 +609,8 @@ float4 PS_SD_Infrared(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : S
         }
     }
 
-    float sWork, rc2, ux, uy, yWork, wFol, wBlue, wWat;
-    EvalSpectralCues(posWork, sWork, rc2, ux, uy, yWork, wFol, wBlue, wWat);
+    float sWork, rc2, ux, uy, wFol, wBlue, wWat;
+    EvalSpectralCues(posWork, sWork, rc2, ux, uy, wFol, wBlue, wWat);
 
     float wSkin = 0.0;
     [branch]
@@ -631,6 +633,7 @@ float4 PS_SD_Infrared(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : S
     [branch]
     if (doDetail || doSkin)
     {
+        float2 localPx = px * max(BUFFER_HEIGHT * (1.0 / 1080.0), 1.0);
         float invVar = rcp(0.04 * (Y * Y + 0.01));
         float wSum = 1.0;
         float3 baseAcc = posIn;
@@ -638,8 +641,8 @@ float4 PS_SD_Infrared(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : S
         for (int k = 0; k < 4; ++k)
         {
             float2 off = (k < 2)
-                ? float2((k == 0) ? px.x : -px.x, 0.0)
-                : float2(0.0, (k == 2) ? px.y : -px.y);
+                ? float2((k == 0) ? localPx.x : -localPx.x, 0.0)
+                : float2(0.0, (k == 2) ? localPx.y : -localPx.y);
             float3 nk = max(ToLinearWork(SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(texcoord + off, 0.0, 0.0)).rgb, -65504.0, 65504.0)), 0.0);
             float3 dk = nk - posIn;
             float wk = exp(-dot(dk, dk) * invVar);
@@ -654,7 +657,7 @@ float4 PS_SD_Infrared(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : S
         }
         if (doSkin)
         {
-            posWork = lerp(posWork, baseLin, 0.35 * skinAmt * wSkin);
+            posWork = max(posWork + (baseLin - posIn) * (0.35 * skinAmt * wSkin), 0.0);
             sWork = posWork.r + posWork.g + posWork.b;
         }
     }
@@ -681,8 +684,13 @@ float4 PS_SD_Infrared(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : S
                 float3 rA = tex2Dlod(ReShade::BackBuffer, float4(texcoord + off, 0.0, 0.0)).rgb;
                 float3 rB = tex2Dlod(ReShade::BackBuffer, float4(texcoord - off, 0.0, 0.0)).rgb;
                 float3 dr = rB - rA;
+#if BUFFER_COLOR_SPACE == 2
+                bool pairHasGreen = (wFol > 0.04) || (rA.g > 0.70 * max(rA.r, rA.b)) || (rB.g > 0.70 * max(rB.r, rB.b));
+                pairActive = pairHasGreen && (dot(dr, dr) > 1e-9);
+#else
                 bool pairHasGreen = (wFol > 0.04) || (rA.g > 0.85 * max(rA.r, rA.b)) || (rB.g > 0.85 * max(rB.r, rB.b));
                 pairActive = pairHasGreen && (dot(dr, dr) > 1e-7);
+#endif
             }
             if (pairActive)
             {
@@ -831,7 +839,7 @@ float4 PS_SD_Infrared(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : S
         finalPos *= C2Knee(finalMax, peakKnee, peakSpan) * rcp(finalMax);
 #endif
     float outY = WorkLuma(finalPos);
-    float negGain = (outY + 1e-6) * rcp(Y + 1e-6);
+    float negGain = min((outY + 1e-6) * rcp(Y + 1e-6), 4.0);
     float3 finalNeg = neg * lerp(1.0, negGain, amt);
 
     return float4(FromLinearWork(finalPos + finalNeg), src.a);

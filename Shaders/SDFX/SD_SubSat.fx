@@ -211,8 +211,10 @@ float3 LimitHeadroom(float3 linCand, float3 linBase, float3 linIn)
 // Shrink negative BT.709 excursions at least as fast as the most attenuated positive channel to stay inside BT.2020
 float3 ScaleWideGamutNeg(float3 posIn, float3 outPos, float3 neg)
 {
+    float posSum = posIn.r + posIn.g + posIn.b;
     float3 posRatio = (posIn > 1e-12) ? (outPos * rcp(max(posIn, 1e-12))) : float3(1e30, 1e30, 1e30);
-    float negScale = min(Min3(posRatio), (outPos.r + outPos.g + outPos.b) * rcp(max(posIn.r + posIn.g + posIn.b, 1e-30)));
+    float sumRatio = (posSum > 1e-12) ? ((outPos.r + outPos.g + outPos.b) * rcp(max(posSum, 1e-12))) : 1.0;
+    float negScale = min(Min3(posRatio), sumRatio);
     return outPos + neg * negScale;
 }
 #endif
@@ -527,13 +529,14 @@ void PS_SD_SubSat_Prepass(float4 vpos : SV_Position, float2 texcoord : TEXCOORD,
     float resScale = max((float)(BUFFER_HEIGHT) * (1.0 / 1080.0), 1.0);
 
 #if SD_SUBSAT_SCALE == 4
-    float3 s00 = SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(texcoord + float2(-rcpSize.x, -rcpSize.y), 0.0, 0.0)).rgb, -65504.0, 65504.0);
-    float3 s10 = SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(texcoord + float2( rcpSize.x, -rcpSize.y), 0.0, 0.0)).rgb, -65504.0, 65504.0);
-    float3 s01 = SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(texcoord + float2(-rcpSize.x,  rcpSize.y), 0.0, 0.0)).rgb, -65504.0, 65504.0);
-    float3 s11 = SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(texcoord + float2( rcpSize.x,  rcpSize.y), 0.0, 0.0)).rgb, -65504.0, 65504.0);
-    float3 lin = 0.25 * (ToEdgeLin(s00) + ToEdgeLin(s10) + ToEdgeLin(s01) + ToEdgeLin(s11));
+    float3 lin = 0.25 * (
+        FetchLin(texcoord + float2(-rcpSize.x, -rcpSize.y)) +
+        FetchLin(texcoord + float2( rcpSize.x, -rcpSize.y)) +
+        FetchLin(texcoord + float2(-rcpSize.x,  rcpSize.y)) +
+        FetchLin(texcoord + float2( rcpSize.x,  rcpSize.y)));
 #if !SD_IS_HDR
-    float3 safeSrc = 0.25 * (s00 + s10 + s01 + s11);
+    // Invert averaged edge-linear guide back to signal space so neutral 4x4 edges keep exact zero residual
+    float3 safeSrc = FromEdgeLin(lin);
 #endif
 #else
     float3 safeSrc = SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(texcoord, 0.0, 0.0)).rgb, -65504.0, 65504.0);
@@ -547,31 +550,41 @@ void PS_SD_SubSat_Prepass(float4 vpos : SV_Position, float2 texcoord : TEXCOORD,
 #endif
 
     // Two-stride flatness prior gives weight 1 on color plateaus and near 0 on blur transition slopes
+    // Loop across H and V axes and center variance at lin to bound live registers and avoid HDR cancellation
     float2 st = (2.0 * resScale) * rcpSize;
-    float3 nL = FetchLin(texcoord - float2(st.x, 0.0));
-    float3 nR = FetchLin(texcoord + float2(st.x, 0.0));
-    float3 nU = FetchLin(texcoord - float2(0.0, st.y));
-    float3 nD = FetchLin(texcoord + float2(0.0, st.y));
-    float3 gH = nR - nL;
-    float3 gV = nD - nU;
-    float g2 = 0.25 * (dot(gH, gH) + dot(gV, gV));
+    float chMax = Max3(abs(lin - lin.gbr));
+    float3 dm5 = 0.0;
+    float g2 = 0.0, s2 = 0.0, g2w = 0.0;
 
-    float3 m5 = 0.2 * (lin + nL + nR + nU + nD);
-    float v5 = max(0.2 * (dot(lin, lin) + dot(nL, nL) + dot(nR, nR) + dot(nU, nU) + dot(nD, nD)) - dot(m5, m5), 0.0);
+    [loop]
+    for (int i = 0; i < 2; ++i)
+    {
+        float2 ax = (i == 0) ? float2(st.x, 0.0) : float2(0.0, st.y);
+        float3 nA = FetchLin(texcoord - ax);
+        float3 nB = FetchLin(texcoord + ax);
+        chMax = max(chMax, Max3(max(abs(nA - nA.gbr), abs(nB - nB.gbr))));
+        float3 dA = nA - lin;
+        float3 dB = nB - lin;
+        float3 g = dB - dA;
+        g2 += dot(g, g);
+        dm5 += dA + dB;
+        s2 += dot(dA, dA) + dot(dB, dB);
 
-    float3 wL = FetchLin(texcoord - float2(3.0 * st.x, 0.0));
-    float3 wR = FetchLin(texcoord + float2(3.0 * st.x, 0.0));
-    float3 wU = FetchLin(texcoord - float2(0.0, 3.0 * st.y));
-    float3 wD = FetchLin(texcoord + float2(0.0, 3.0 * st.y));
-    float3 wH = wR - wL;
-    float3 wV = wD - wU;
-    float g2w = 0.25 * (dot(wH, wH) + dot(wV, wV));
+        float3 wA = FetchLin(texcoord - 3.0 * ax);
+        float3 wB = FetchLin(texcoord + 3.0 * ax);
+        chMax = max(chMax, Max3(max(abs(wA - wA.gbr), abs(wB - wB.gbr))));
+        float3 wg = wB - wA;
+        g2w += dot(wg, wg);
+    }
+
+    g2 *= 0.25;
+    g2w *= 0.25;
+    dm5 *= 0.2;
+    float3 m5 = lin + dm5;
+    float v5 = max(0.2 * s2 - dot(dm5, dm5), 0.0);
 
     // Purely achromatic neighborhoods have zero residual everywhere, so skip refine and full-res WGF on neutral contours
-    float3 ch = max(abs(lin - lin.gbr), max(
-        max(max(abs(nL - nL.gbr), abs(nR - nR.gbr)), max(abs(nU - nU.gbr), abs(nD - nD.gbr))),
-        max(max(abs(wL - wL.gbr), abs(wR - wR.gbr)), max(abs(wU - wU.gbr), abs(wD - wD.gbr)))));
-    float wFlat = (Max3(ch) <= 1e-5 * max(Max3(abs(m5)), 1.0))
+    float wFlat = (chMax <= 1e-5 * max(Max3(abs(m5)), 1.0))
         ? 1.0
         : rcp(1.0 + 25.0 * (g2 + 0.5 * g2w) * rcp(v5 + 0.01 * max(dot(lin, lin), 0.02)));
     outWork = float4(SanitizeFinite(d0, -65504.0, 65504.0), wFlat);
@@ -618,22 +631,21 @@ float4 PS_SD_SubSat(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_
         float hullW;
         bool zeroUnused;
         float3 dFin = EvalLocalWgf(sSD_SubSat_B, texcoord, lin, cI, ref, radUv, hullW, zeroUnused);
-        float3 dOut = lerp(d0, dFin, hullW);
-#if SD_IS_HDR
-        if (rawAmt > 0.0 && Min3(lin) < 0.0)
-        {
-            float3 posLin = max(lin, 0.0);
-            float3 candPos = max(posLin + ((lin >= 0.0) ? dOut : float3(0.0, 0.0, 0.0)), 0.0);
-            dOut = ScaleWideGamutNeg(posLin, candPos, min(lin, 0.0)) - lin;
-        }
-#endif
-        if (Max3(abs(dOut - d0)) > 1e-7)
+        float3 dDelta = (dFin - d0) * hullW;
+        if (Max3(abs(dDelta)) > 1e-7)
         {
 #if SD_IS_HDR
+            float3 dOut = d0 + dDelta;
+            if (rawAmt > 0.0 && Min3(lin) < 0.0)
+            {
+                float3 posLin = max(lin, 0.0);
+                float3 candPos = max(posLin + ((lin >= 0.0) ? dOut : float3(0.0, 0.0, 0.0)), 0.0);
+                dOut = ScaleWideGamutNeg(posLin, candPos, min(lin, 0.0)) - lin;
+            }
             oPtLin = lin + dOut;
             ptChanged = true;
 #else
-            outPt = FromEdgeLin(lin + dOut);
+            outPt = FromEdgeLin(lin + d0 + dDelta);
 #endif
         }
     }

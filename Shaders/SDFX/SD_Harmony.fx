@@ -811,6 +811,7 @@ float4 PS_SD_Harmony(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV
     float lambdaEff = ((tech == 0) ? 0.75 : 0.85) * effScale;
 
     float skinProt = SanitizeFinite(cSkinProtect, 0.0, 1.0);
+    float skinKeep = 1.0;
     [branch]
     if (skinProt > 0.0)
     {
@@ -821,7 +822,8 @@ float4 PS_SD_Harmony(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV
         float skC = max(dot(lab.yz, float2(0.6018150232, 0.7986355100)) * rcp(C), 0.0);
         float sk2 = skC * skC;
         float sk4 = sk2 * sk2;
-        lambdaEff *= 1.0 - skinProt * (skP.x * skP.y) * (sk4 * sk4 * sk2);
+        skinKeep = 1.0 - skinProt * (skP.x * skP.y) * (sk4 * sk4 * sk2);
+        lambdaEff *= skinKeep;
     }
 
     float dh = lambdaEff * u1;
@@ -851,7 +853,7 @@ float4 PS_SD_Harmony(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV
         float align = aAlign * aAlign;
         float cSq = C * C;
         float resBand = (cSq / (cSq + 0.000036)) * exp(-(S * S) * (1.0 / 0.025));
-        resGain = 0.55 * effScale * align * resBand;
+        resGain = 0.55 * effScale * skinKeep * align * resBand;
         C1 *= 1.0 + resGain;
     }
 

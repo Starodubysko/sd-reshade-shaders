@@ -43,7 +43,7 @@ In the game, open the ReShade overlay (**Home** tab), enable the shaders and arr
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/ae2ffb47-6025-473f-96a3-54f65bbbc4ad
+https://github.com/user-attachments/assets/699ebd5f-b97a-4858-89bc-13bbdcc992fc
 
 </td></tr></table>
 
@@ -90,7 +90,7 @@ Expands or compresses tonal contrast around the pivot. Pure black, the pivot and
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/550babde-a895-4a97-8d3d-7c24047c8f2c
+https://github.com/user-attachments/assets/f9173a72-19d3-482a-a1f8-63b0fe76667b
 
 </td></tr></table>
 
@@ -112,7 +112,7 @@ Cuts surface glare and deepens hazy colors. Fully saturated colors stay unchange
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/37a016f2-612e-4a28-baaf-2bdd5c2e3865
+https://github.com/user-attachments/assets/6480ff8b-a9d1-4c5e-b4d3-549f534afcfe
 
 </td></tr></table>
 
@@ -151,7 +151,7 @@ Estimates near-infrared reflectance from scene hues, brightening sunlit foliage 
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/a543d413-a7bf-4788-947d-2ef7a59c9108
+https://github.com/user-attachments/assets/13cb5707-cfaa-43aa-82d6-6e6ad7e5be45
 
 </td></tr></table>
 
@@ -192,7 +192,7 @@ Pulls hues toward the selected palette and softens clashing colors without shift
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/13d8d722-1f7a-4f67-94cc-ee16eebb9967
+https://github.com/user-attachments/assets/cf5ebc0c-cd7c-4acf-b96e-7db0d0c01c8d
 
 </td></tr></table>
 
@@ -217,7 +217,7 @@ Unlike standard saturation, which brightens colors, **SD Subtractive Saturation*
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/a957ff8c-a365-438a-b7fa-dc7be39bb770
+https://github.com/user-attachments/assets/d3e7a6bf-b557-4e44-b2d2-1f1ae69d4f81
 
 </td></tr></table>
 
@@ -247,7 +247,7 @@ Models silver-retention film processing, darkening saturated colors as it desatu
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/4ff85882-a032-497e-80b5-46c0029ec8b6
+https://github.com/user-attachments/assets/7cb06d05-64e1-4fec-97a3-444f0cc854d8
 
 </td></tr></table>
 
@@ -274,7 +274,7 @@ Bright areas bloom softly into their surroundings while broad shadows deepen and
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/b80f9fe4-d7c5-46dc-b1db-9aa01ddebdb9
+https://github.com/user-attachments/assets/5320f77e-1882-4edc-b6a6-e6d649e22fa2
 
 </td></tr></table>
 

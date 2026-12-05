@@ -99,7 +99,7 @@ uniform float cThreshold <
     #define RESHADE_DEPTH_INPUT_Y_PIXEL_OFFSET 0
 #endif
 
-// Pass targets (TexB/TexC half-res RGBA16F; TexA full-res RGBA16F only when Prepass is active):
+// Pass targets (TexB/TexC downscaled RGBA16F; TexA full-res RGBA16F only when Prepass is active):
 //   DepthRaw:     TexB.xy   = 2x2 block max (lap1, lap2)
 //   DepthDilateH: TexC.xy   = 3-tap horizontal max (max1, max2)
 //   Prepass:      TexA.rgb  = uC.rgb (skipped on 8/10-bit SDR UNORM backbuffers)

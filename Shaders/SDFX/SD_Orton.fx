@@ -194,22 +194,25 @@ float3 Blur(sampler s, float2 texcoord, float2 axis)
     {
         float sigma = sqrt(varG);
         float k = -0.5 / varG;
-        int n = min((int)ceil(3.0 * sigma), 37);
+        int n = clamp((int)ceil(3.0 * sigma), 3, 37);
 
         // Paired taps use bilinear filtering to fetch two weights at once
         [loop]
         for (int i = 1; i <= n; i += 2)
         {
-            float w0 = exp(k * i * i);
-            float w1 = exp(k * (i + 1) * (i + 1));
+            float e0 = k * (i * i);
+            float e1 = k * ((i + 1) * (i + 1));
+            float w0 = (e0 > -18.0) ? exp(e0) : 0.0;
+            float w1 = (e1 > -18.0) ? exp(e1) : 0.0;
             float w = w0 + w1;
-            if (w <= 0.0)
-                break;
-            float2 offset = axis * ((i * w0 + (i + 1) * w1) / w);
+            if (w > 1e-7)
+            {
+                float2 offset = axis * ((i * w0 + (i + 1) * w1) / w);
 
-            sum += (tex2Dlod(s, float4(texcoord + offset, 0.0, 0.0)).rgb
-                  + tex2Dlod(s, float4(texcoord - offset, 0.0, 0.0)).rgb) * w;
-            wSum += 2.0 * w;
+                sum += (tex2Dlod(s, float4(texcoord + offset, 0.0, 0.0)).rgb
+                      + tex2Dlod(s, float4(texcoord - offset, 0.0, 0.0)).rgb) * w;
+                wSum += 2.0 * w;
+            }
         }
     }
 
@@ -237,8 +240,7 @@ float4 PS_SD_Orton_Prepass(float4 vpos : SV_Position, float2 texcoord : TEXCOORD
         for (int x = 0; x < 4; x++)
         {
             float3 c = max(ToLinearWork(SanitizeFinite(tex2Dfetch(ReShade::BackBuffer, min(base + int2(x, y), last)).rgb, -65504.0, 65504.0)), 0.0);
-            float3 ex = max(c - 1.0, 0.0);
-            sum += min(c, 1.0) + ex * rcp(1.0 + ex);
+            sum += min(c, 1.0) + (1.0 - rcp(max(c, 1.0)));
         }
     }
 
@@ -287,7 +289,7 @@ float4 PS_SD_Orton(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_T
 
     // Rescale UV because padded cascade targets may exceed BUFFER_WIDTH and BUFFER_HEIGHT
     float2 rtUv = texcoord * (float2(BUFFER_WIDTH, BUFFER_HEIGHT) / ((float)SD_ORTON_SCALE * float2(SD_ORTON_WORK_W, SD_ORTON_WORK_H)));
-    float3 blurred = Screen(LinearToSrgb(saturate(tex2D(sSD_Orton_A, rtUv).rgb)));
+    float3 blurred = Screen(LinearToSrgb(saturate(tex2Dlod(sSD_Orton_A, float4(rtUv, 0.0, 0.0)).rgb)));
 
     // Sharp overexposes local blur to keep detail contrast; 3 - 2t keeps C1 continuity at 1
     float3 gain;

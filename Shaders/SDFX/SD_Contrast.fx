@@ -296,26 +296,6 @@ float4 PS_SD_Contrast(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : S
                 }
             }
         }
-#elif BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4
-        [branch]
-        if (mixVal < 1.0 && isSoften)
-        {
-            // Smooth C1 peak-headroom guard keeps softened HLG and PQ peaks from hard-clipping
-#if BUFFER_COLOR_SPACE == 3
-            float peakLim = 10000.0 / max((float)(SD_REFERENCE_WHITE), 1.0);
-#else
-            float peakLim = 1.0 / 0.265;
-#endif
-            float lMax = Max3(lumaLin);
-            float knee = 0.90 * peakLim;
-            if (lMax > knee)
-            {
-                float span = peakLim - knee;
-                float over = lMax - knee;
-                float capped = knee + span * (over * rcp(over + span));
-                lumaLin *= (capped * rcp(max(lMax, 1e-30)));
-            }
-        }
 #endif
     }
 
@@ -327,6 +307,28 @@ float4 PS_SD_Contrast(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : S
         float3 rgbLin = EvalCurveRgb(lin, k, p, m1, isSoften, lumaGain);
         outLin = (mixVal < 1.0) ? lerp(lumaLin, rgbLin, mixVal) : rgbLin;
     }
+
+#if BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4
+    [branch]
+    if (isSoften)
+    {
+        // Smooth C1 peak-headroom guard tapers knee with k so softened HLG and PQ peaks stay continuous at Amount 0
+#if BUFFER_COLOR_SPACE == 3
+        float peakLim = 10000.0 / max((float)(SD_REFERENCE_WHITE), 1.0);
+#else
+        float peakLim = 1.0 / 0.265;
+#endif
+        float lMax = Max3(outLin);
+        float knee = (1.0 - 0.05 * k) * peakLim;
+        if (lMax > knee)
+        {
+            float span = peakLim - knee;
+            float over = lMax - knee;
+            float capped = knee + span * (over * rcp(max(over + span, 1e-30)));
+            outLin *= (capped * rcp(max(lMax, 1e-30)));
+        }
+    }
+#endif
 
     return float4(FromLinearWork(outLin), src.a);
 }
