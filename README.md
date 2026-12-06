@@ -35,20 +35,51 @@ In the game, open the ReShade overlay (**Home** tab), enable the shaders and arr
 
 ## Shaders
 
-[`SD_Umbra`](#sd_umbra) · [`SD_Contrast`](#sd_contrast) · [`SD_Polarizer`](#sd_polarizer) · [`SD_Infrared`](#sd_infrared) · [`SD_Harmony`](#sd_harmony) · [`SD_SubSat`](#sd_subsat) · [`SD_BleachBypass`](#sd_bleachbypass) · [`SD_Orton`](#sd_orton) · [`SD_Sfumato`](#sd_sfumato)
+[`SD_Dehaze`](#sd_dehaze) · [`SD_Umbra`](#sd_umbra) · [`SD_Neutralize`](#sd_neutralize) · [`SD_Contrast`](#sd_contrast) · [`SD_Clarity`](#sd_clarity) · [`SD_Polarizer`](#sd_polarizer) · [`SD_Infrared`](#sd_infrared) · [`SD_Harmony`](#sd_harmony) · [`SD_SubSat`](#sd_subsat) · [`SD_BleachBypass`](#sd_bleachbypass) · [`SD_Orton`](#sd_orton) · [`SD_Sfumato`](#sd_sfumato)
+
+### `SD_Dehaze`
+
+> Removes atmospheric haze and restores distant contrast while preserving foreground neutral tones and highlights.
+
+<details>
+<summary>Demo & Details</summary>
+
+<table><tr><td width="560">
+
+https://github.com/user-attachments/assets/f9c41305-c81c-416a-a047-c85fe95b36f5
+
+</td></tr></table>
+
+Estimates scene haze color and local atmospheric veil to clear distance fog and recover compressed distant detail. Pure black, bright highlights, snow and clear skies stay anchored, while foreground neutral surfaces avoid heavy darkening.
+
+**Techniques**
+
+- **Color** (default) estimates atmospheric haze from scene colors without a depth buffer.
+- **Depth** limits haze removal to distant geometry, keeps foreground objects and UI untouched and protects the sky.
+
+**Depth** requires ReShade's **Generic Depth** add-on; use `DisplayDepth.fx` to verify depth alignment.
+
+**Controls**
+
+- **Amount** sets haze removal strength.
+- **Tint Removal** restores contrast while keeping the haze tint at 0 and removes both hazy washout and color tint at 1.
+- **Shadow Rolloff** reduces the effect in shadows.
+- **Highlight Rolloff** reduces the effect on bright surfaces and HDR highlights.
+
+</details>
 
 ### `SD_Umbra`
 
 > Deepens shadows and lowers washed-out black levels while keeping midtones and highlights unchanged.
+
+<details>
+<summary>Demo & Details</summary>
 
 <table><tr><td width="560">
 
 https://github.com/user-attachments/assets/699ebd5f-b97a-4858-89bc-13bbdcc992fc
 
 </td></tr></table>
-
-<details>
-<summary>Details</summary>
 
 Shadow darkening tapers off near pure black to keep fine detail visible. Saturated colors are judged by their brightest channel so vivid hues are not treated as shadows.
 
@@ -61,18 +92,42 @@ Shadow darkening tapers off near pure black to keep fine detail visible. Saturat
 
 </details>
 
+### `SD_Neutralize`
+
+> Removes global color casts while keeping single-hue scenes and pure black intact.
+
+<details>
+<summary>Demo & Details</summary>
+
+<table><tr><td width="560">
+
+https://github.com/user-attachments/assets/6a6d4f0c-7b63-4228-bdf6-405e756f8886
+
+</td></tr></table>
+
+Tracks the dominant neutral bias across locally smooth midtones and removes uniform color tints without shifting pure black or clipping highlights. Automatic correction smoothly dials back on single-color views so deliberate palettes stay intact, while temporal smoothing keeps tracking steady across camera movement and scene cuts.
+
+**Controls**
+
+- **Amount** sets cast removal strength.
+- **Cast Color** follows the scene automatically when set to any gray; selecting a tint color neutralizes that cast manually.
+- **Highlight Rolloff** reduces cast removal on bright peaks and HDR highlights.
+- **Freeze Cast** holds the current automatic cast estimate across camera moves.
+
+</details>
+
 ### `SD_Contrast`
 
 > Increases or decreases midtone contrast without lifting pure black.
+
+<details>
+<summary>Demo & Details</summary>
 
 <table><tr><td width="560">
 
 https://github.com/user-attachments/assets/4313f838-ca65-4a36-b084-43aefdabbbb2
 
 </td></tr></table>
-
-<details>
-<summary>Details</summary>
 
 Expands or compresses tonal contrast around the pivot. Pure black, the pivot and reference white stay unchanged, while highlights above reference white transition smoothly without clipping.
 
@@ -84,18 +139,42 @@ Expands or compresses tonal contrast around the pivot. Pure black, the pivot and
 
 </details>
 
+### `SD_Clarity`
+
+> Increases or softens local midtone contrast and surface detail while keeping global exposure unchanged.
+
+<details>
+<summary>Demo & Details</summary>
+
+<table><tr><td width="560">
+
+https://github.com/user-attachments/assets/3f9e68f4-84a3-4dd0-b44c-ac0c6a60f3d5
+
+</td></tr></table>
+
+Separates medium-scale surface texture from sharp object contours so fine detail gains depth while major edges stay crisp. Flat areas, smooth gradients and pure black stay unchanged, while negative values soften surface texture and keep silhouettes sharp.
+
+**Controls**
+
+- **Amount** increases local contrast above 0 and softens fine texture below 0.
+- **Radius** sets the local contrast scale relative to screen height.
+- **Shadow Rolloff** reduces the effect in shadows.
+- **Highlight Rolloff** reduces the effect on bright peaks and HDR highlights.
+
+</details>
+
 ### `SD_Polarizer`
 
 > Darkens and saturates washed-out colors while keeping hues and neutral tones unchanged.
+
+<details>
+<summary>Demo & Details</summary>
 
 <table><tr><td width="560">
 
 https://github.com/user-attachments/assets/f9173a72-19d3-482a-a1f8-63b0fe76667b
 
 </td></tr></table>
-
-<details>
-<summary>Details</summary>
 
 Cuts surface glare and deepens hazy colors. Fully saturated colors stay unchanged, while deep shadows and red-dominant hues respond more gently to protect skin tones and warm light.
 
@@ -110,14 +189,14 @@ Cuts surface glare and deepens hazy colors. Fully saturated colors stay unchange
 
 > Approximates false-color and monochrome infrared filters while keeping neutral tones unchanged.
 
+<details>
+<summary>Demo & Details</summary>
+
 <table><tr><td width="560">
 
 https://github.com/user-attachments/assets/6480ff8b-a9d1-4c5e-b4d3-549f534afcfe
 
 </td></tr></table>
-
-<details>
-<summary>Details</summary>
 
 Estimates near-infrared reflectance from scene hues, brightening sunlit foliage while darkening blue skies and water. Pure black and neutral grays stay unchanged (except distant haze darkened by Depth Assist or B&W split toning from Color Shift).
 
@@ -149,14 +228,14 @@ Estimates near-infrared reflectance from scene hues, brightening sunlit foliage 
 
 > Unifies scattered hues into a harmonic palette while keeping neutral tones unchanged.
 
+<details>
+<summary>Demo & Details</summary>
+
 <table><tr><td width="560">
 
 https://github.com/user-attachments/assets/13cb5707-cfaa-43aa-82d6-6e6ad7e5be45
 
 </td></tr></table>
-
-<details>
-<summary>Details</summary>
 
 Pulls hues toward the selected palette and softens clashing colors without shifting perceived brightness in Natural mode. Colors already in the palette stay unchanged; automatic scene tracking adapts smoothly over time.
 
@@ -190,14 +269,14 @@ Pulls hues toward the selected palette and softens clashing colors without shift
 
 > Darkens or softens saturated colors while keeping neutral tones unchanged.
 
+<details>
+<summary>Demo & Details</summary>
+
 <table><tr><td width="560">
 
 https://github.com/user-attachments/assets/cf5ebc0c-cd7c-4acf-b96e-7db0d0c01c8d
 
 </td></tr></table>
-
-<details>
-<summary>Details</summary>
 
 Unlike standard saturation, which brightens colors, **SD Subtractive Saturation** deepens vivid hues by darkening them so they gain density without glowing or clipping. Softening desaturates and gently brightens the most vivid colors into pastels while leaving muted colors nearly unchanged.
 
@@ -215,14 +294,14 @@ Unlike standard saturation, which brightens colors, **SD Subtractive Saturation*
 
 > Increases contrast, deepens shadows and mutes color for a bleach-bypass film look.
 
+<details>
+<summary>Demo & Details</summary>
+
 <table><tr><td width="560">
 
 https://github.com/user-attachments/assets/d3e7a6bf-b557-4e44-b2d2-1f1ae69d4f81
 
 </td></tr></table>
-
-<details>
-<summary>Details</summary>
 
 Models silver-retention film processing, darkening saturated colors as it desaturates them. Pure black stays exact, neutral reference white stays unchanged and highlights roll off smoothly.
 
@@ -245,14 +324,14 @@ Models silver-retention film processing, darkening saturated colors as it desatu
 
 > Blends the image with an overexposed out-of-focus copy for a soft glow and deep shadows.
 
+<details>
+<summary>Demo & Details</summary>
+
 <table><tr><td width="560">
 
 https://github.com/user-attachments/assets/7cb06d05-64e1-4fec-97a3-444f0cc854d8
 
 </td></tr></table>
-
-<details>
-<summary>Details</summary>
 
 Bright areas bloom softly into their surroundings while broad shadows deepen and colors gain density. Flat areas at or above reference white stay unchanged; small isolated highlights dim slightly against dark backgrounds.
 
@@ -272,14 +351,14 @@ Bright areas bloom softly into their surroundings while broad shadows deepen and
 
 > Smooths harsh edges along contours for a softer, painterly look without blurring detail.
 
+<details>
+<summary>Demo & Details</summary>
+
 <table><tr><td width="560">
 
 https://github.com/user-attachments/assets/5320f77e-1882-4edc-b6a6-e6d649e22fa2
 
 </td></tr></table>
-
-<details>
-<summary>Details</summary>
 
 Blends colors along contours instead of blurring across them, softening stair-steps and hard transitions while keeping edges crisp. Flat areas and gentle gradients stay unchanged.
 
@@ -301,22 +380,25 @@ Blends colors along contours instead of blurring across them, softening stair-st
 
 ## Load Order
 
-ReShade sorts newly loaded shaders alphabetically, then runs enabled effects top to bottom. Arrange them in the order below, keeping AutoHDR, input calibration and base exposure shaders above `SD_Umbra`:
+ReShade sorts newly loaded shaders alphabetically, then runs enabled effects top to bottom. Arrange them in the order below, keeping AutoHDR, input calibration and base exposure shaders above `SD_Dehaze`:
 
 | Order | Shaders | Why |
 | :--- | :--- | :--- |
-| 1 | [`SD_Umbra`](#sd_umbra) | Fixes washed-out black levels before later contrast or color curves stretch them |
-| 2 | [`SD_Contrast`](#sd_contrast) | Sets tonal contrast before color passes read shadow and highlight balance |
-| 3 | [`SD_Polarizer`](#sd_polarizer) | Cuts surface glare so later color passes read underlying hues |
-| 4 | [`SD_Infrared`](#sd_infrared) | Reads natural scene hues for foliage, sky and skin before later passes shift or mute them |
-| 5 | [`SD_Harmony`](#sd_harmony) | Aligns hues before darkening or film passes mute and shift them |
-| 6 | [`SD_SubSat`](#sd_subsat) (SD Subtractive Saturation) | Adjusts harmonized colors without skewing `SD_Harmony` hue detection |
-| 7 | [`SD_BleachBypass`](#sd_bleachbypass) | Applies film contrast and desaturation before glow so bloom halos are not crushed |
-| 8 | [`SD_Orton`](#sd_orton) | Blooms the graded image before sharpening restores softened micro-texture |
-| 9 | Sharpening (such as Lilium's RCAS) | Recovers micro-texture softened by `SD_Orton` |
-| 10 | [`SD_Sfumato`](#sd_sfumato) | Smooths contour aliasing and sharpening halos without getting re-sharpened |
-| 11 | Finishing passes (DoF, lens, film grain, dithering) | Keeps optical blur, grain and dithering from steering `SD_Sfumato` edge detection |
-| 12 | SDR-only effects | Prevents `[0, 1]` clamping from clipping HDR peaks and wide gamut in earlier passes |
+| 1 | [`SD_Dehaze`](#sd_dehaze) | Strips distant atmospheric veil before shadow, contrast and color passes stretch fog or skew haze color detection |
+| 2 | [`SD_Umbra`](#sd_umbra) | Fixes washed-out black levels after haze removal before cast, contrast or color curves stretch them |
+| 3 | [`SD_Neutralize`](#sd_neutralize) | Strips global color casts on clean black levels so contrast and hue passes read unbiased colors |
+| 4 | [`SD_Contrast`](#sd_contrast) | Sets global midtone contrast on unbiased colors before local contrast and hue passes read tonal balance |
+| 5 | [`SD_Clarity`](#sd_clarity) | Adds local midtone depth right after `SD_Contrast` before color grading, `SD_Orton` glow and sharpening |
+| 6 | [`SD_Polarizer`](#sd_polarizer) | Cuts surface glare so later color passes read underlying hues |
+| 7 | [`SD_Infrared`](#sd_infrared) | Reads natural scene hues for foliage, sky and skin before later passes shift or mute them |
+| 8 | [`SD_Harmony`](#sd_harmony) | Aligns hues before darkening or film passes mute and shift them |
+| 9 | [`SD_SubSat`](#sd_subsat) (SD Subtractive Saturation) | Adjusts harmonized colors without skewing `SD_Harmony` hue detection |
+| 10 | [`SD_BleachBypass`](#sd_bleachbypass) | Applies film contrast and desaturation before glow so bloom halos are not crushed |
+| 11 | [`SD_Orton`](#sd_orton) | Blooms the graded image before sharpening restores softened micro-texture |
+| 12 | Sharpening (such as Lilium's RCAS) | Recovers micro-texture softened by `SD_Orton` |
+| 13 | [`SD_Sfumato`](#sd_sfumato) | Smooths contour aliasing and sharpening halos without getting re-sharpened |
+| 14 | Finishing passes (DoF, lens, film grain, dithering) | Keeps optical blur, grain and dithering from steering `SD_Sfumato` edge detection |
+| 15 | SDR-only effects | Prevents `[0, 1]` clamping from clipping HDR peaks and wide gamut in earlier passes |
 
 ## HDR Notes
 
