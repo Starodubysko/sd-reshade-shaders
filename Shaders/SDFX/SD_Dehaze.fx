@@ -326,8 +326,8 @@ float EvalTransmission(float d, float kOpt, int tech)
     if (tech == 1)
     {
         float dEx = saturate((d - 0.03) * (1.0 / 0.97));
-        float tFull = clamp(1.0 - 0.94 * dEx, 0.14, 1.0);
-        res = clamp(SafePow(tFull, kOpt), 0.14, 1.0);
+        float tFull = clamp(1.0 - 0.94 * dEx, 0.22, 1.0);
+        res = clamp(SafePow(tFull, kOpt), 0.22, 1.0);
     }
     else
     {
@@ -639,6 +639,7 @@ float4 PS_SD_Dehaze_WorkPrepass(float4 vpos : SV_Position, float2 texcoord : TEX
     float zGuide = sqrt(zCenter);
 
 #if SD_DEHAZE_SCALE >= 2
+    float avgW = 0.0;
     float2 subOff = (0.25 * (float)(SD_DEHAZE_SCALE)) * rcpBuf;
     [unroll]
     for (int i = 0; i < 4; ++i)
@@ -646,23 +647,22 @@ float4 PS_SD_Dehaze_WorkPrepass(float4 vpos : SV_Position, float2 texcoord : TEX
         float2 uv = saturate(uvCenter + float2(((i & 1) != 0) ? subOff.x : -subOff.x, (i >= 2) ? subOff.y : -subOff.y));
         float3 raw = SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(uv, 0.0, 0.0)).rgb, -65504.0, 65504.0);
         float3 pos = max(ToLinearWork(raw), 0.0);
-        avgPos += 0.25 * pos;
 
+        float wTap = 1.0;
         if (tech == 1)
         {
             float zTap = FetchLinearizedDepth(uv);
-            if (EvalDepthMask(zTap) > 0.05 && abs(sqrt(zTap) - zGuide) < 0.06)
-            {
-                dMin = min(dMin, Min3(pos * invA));
-                hasValid = true;
-            }
+            wTap = (EvalDepthMask(zTap) > 0.05) ? saturate(abs(sqrt(zTap) - zGuide) * (-1.0 / 0.07) + (0.10 / 0.07)) : 0.0;
         }
-        else
+        avgPos += pos * wTap;
+        avgW += wTap;
+        if (wTap > 0.0)
         {
-            dMin = min(dMin, Min3(pos * invA));
+            dMin = min(dMin, lerp(1.0, Min3(pos * invA), wTap));
             hasValid = true;
         }
     }
+    avgPos *= (avgW > 1e-6) ? rcp(avgW) : 0.0;
 #else
     float3 raw = SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(saturate(uvCenter), 0.0, 0.0)).rgb, -65504.0, 65504.0);
     avgPos = max(ToLinearWork(raw), 0.0);
@@ -685,11 +685,21 @@ float4 PS_SD_Dehaze_WorkPrepass(float4 vpos : SV_Position, float2 texcoord : TEX
     float dOut = hasValid ? saturate(dMin) : -1.0;
 
     float skyLift = 0.0;
+#if !__RESHADE_PERFORMANCE_MODE__
+    [branch]
+#endif
     if (tech == 0)
     {
         float tolA;
         float skyGuard = EvalSkyGuard(avgPos, airlight, hiRoll, tolA);
         skyLift = max(skyGuard, 1.0 - rcp(min(tolA, 64.0)));
+    }
+    else
+    {
+        // Reference-white anchored coarse highlight rolloff keeps bright mist and godrays stable across SDR and HDR
+        float hiBr = 0.5 * (WorkLuma(avgPos) + Max3(avgPos));
+        float u = saturate((hiBr - (0.66 - 0.12 * hiRoll)) * (1.0 / 0.28));
+        skyLift = u * u * (3.0 - 2.0 * u) * hiRoll;
     }
 
     return float4(guideOut, dOut, skyLift, 0.0);
@@ -715,10 +725,12 @@ float4 PS_SD_Dehaze_DarkMinH(float4 vpos : SV_Position, float2 texcoord : TEXCOO
         [flatten]
         if (tech == 1)
         {
+            float wRej = saturate(abs(nb.x - center.x) * 10.0 - 0.25);
             [flatten]
-            if (nb.y >= 0.0 && abs(nb.x - center.x) < 0.07)
+            if (nb.y >= 0.0 && wRej < 1.0)
             {
-                dMin = min(dMin, nb.y);
+                float wUse = (abs(k) == 3) ? max(wRej, 0.5) : wRej;
+                dMin = min(dMin, lerp(nb.y, 1.0, wUse));
                 anyValid = true;
             }
         }
@@ -759,10 +771,12 @@ float4 PS_SD_Dehaze_DarkMinV(float4 vpos : SV_Position, float2 texcoord : TEXCOO
         [flatten]
         if (tech == 1)
         {
+            float wRej = saturate(abs(nb.x - center.x) * 10.0 - 0.25);
             [flatten]
-            if (nb.y >= 0.0 && abs(nb.x - center.x) < 0.07)
+            if (nb.y >= 0.0 && wRej < 1.0)
             {
-                dMin = min(dMin, nb.y);
+                float wUse = (abs(k) == 3) ? max(wRej, 0.5) : wRej;
+                dMin = min(dMin, lerp(nb.y, 1.0, wUse));
                 anyValid = true;
             }
         }
@@ -787,7 +801,7 @@ float4 PS_SD_Dehaze_DarkMinV(float4 vpos : SV_Position, float2 texcoord : TEXCOO
     [branch]
     if (tech == 1)
     {
-        float tDepth = (anyValid && kOpt > 0.0) ? EvalTransmission(dMin, kOpt, 1) : -1.0;
+        float tDepth = (anyValid && kOpt > 0.0) ? lerp(EvalTransmission(dMin, kOpt, 1), 1.0, center.z) : -1.0;
         return float4(center.x, tDepth, 0.0, 0.0);
     }
 
@@ -929,8 +943,8 @@ float4 PS_SD_Dehaze(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_
         float4 valid = float4(s00.y >= 0.0, s10.y >= 0.0, s01.y >= 0.0, s11.y >= 0.0);
         float4 wt = wb * exp(-0.5 * dz * dz) * valid;
         float wTot = dot(wt, float4(1.0, 1.0, 1.0, 1.0));
-        float tUp = (wTot > 1e-6) ? (dot(wt, max(float4(s00.y, s10.y, s01.y, s11.y), 0.0)) * rcp(wTot)) : tBound;
-        tEff = lerp(1.0, max(clamp(tUp, 0.14, 1.0), tBound), depthMask);
+        float tUp = (dot(wt, max(float4(s00.y, s10.y, s01.y, s11.y), 0.0)) + 1e-3) * rcp(wTot + 1e-3);
+        tEff = lerp(1.0, max(clamp(tUp, 0.22, 1.0), tBound), depthMask);
     }
     else
     {
@@ -959,7 +973,7 @@ float4 PS_SD_Dehaze(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_
         return float4(safeSrc, src.a);
 
     // Koschmieder inversion J = I + (I - A) * (1/t - 1) with C2 shadow floor and bounded HDR lift
-    float veilGain = rcp(max(tEff, 0.14)) - 1.0;
+    float veilGain = rcp(max(tEff, 0.16)) - 1.0;
     float3 delta = (pos - airlight) * veilGain;
     float3 posD = max(delta, 0.0);
     float3 negD = max(-delta, 0.0);
