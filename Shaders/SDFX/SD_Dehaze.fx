@@ -119,9 +119,9 @@ uniform bool uScreenshot < source = "screenshot"; >;
 texture SD_Dehaze_TexAir64 < pooled = true; > { Width = 64; Height = 64; Format = RGBA16F; };
 texture SD_Dehaze_TexAir8 < pooled = true; > { Width = 8; Height = 8; Format = RGBA16F; };
 texture SD_Dehaze_TexAir1 < pooled = true; > { Width = 1; Height = 1; Format = RGBA16F; };
-texture SD_Dehaze_TexDark64 < pooled = true; > { Width = 64; Height = 64; Format = R16F; };
-texture SD_Dehaze_TexDark8 < pooled = true; > { Width = 8; Height = 8; Format = R16F; };
-texture SD_Dehaze_TexDark1 < pooled = true; > { Width = 1; Height = 1; Format = R16F; };
+texture SD_Dehaze_TexDark64 < pooled = true; > { Width = 64; Height = 64; Format = RG16F; };
+texture SD_Dehaze_TexDark8 < pooled = true; > { Width = 8; Height = 8; Format = RG16F; };
+texture SD_Dehaze_TexDark1 < pooled = true; > { Width = 1; Height = 1; Format = RG16F; };
 texture SD_Dehaze_TexWorkA < pooled = true; > { Width = SD_DEHAZE_WORK_W; Height = SD_DEHAZE_WORK_H; Format = RGBA16F; };
 texture SD_Dehaze_TexWorkB < pooled = true; > { Width = SD_DEHAZE_WORK_W; Height = SD_DEHAZE_WORK_H; Format = RGBA16F; };
 
@@ -305,10 +305,10 @@ float PerceptualGuide(float y)
     return sqrt(C2Knee(max(y, 0.0), 1.5, 1.5));
 }
 
+// Monotonic foreground mask keeps close geometry and UI untouched without a fragile far-plane sky cliff
 float EvalDepthMask(float z)
 {
-    float mSky = smoothstep(0.965, 0.992, z);
-    return smoothstep(0.015, 0.22, z) * (1.0 - mSky);
+    return smoothstep(0.015, 0.22, z);
 }
 
 // Optical-depth exponent matches Beer-Lambert attenuation with C1-matched smooth Ctrl+Click overrange above 1
@@ -320,24 +320,13 @@ float EvalOpticalDepthGain(float amt)
 }
 
 // Monotonic dark-channel transmission shared by coarse pass and full-res lower bound
-float EvalTransmission(float d, float kOpt, int tech)
+float EvalTransmission(float d, float kOpt)
 {
-    float res = 0.0;
-    if (tech == 1)
-    {
-        float dEx = saturate((d - 0.03) * (1.0 / 0.97));
-        float tFull = clamp(1.0 - 0.94 * dEx, 0.22, 1.0);
-        res = clamp(SafePow(tFull, kOpt), 0.22, 1.0);
-    }
-    else
-    {
-        // Smooth natural-albedo prior (0.14 linear, k=0.005) avoids blackening clean neutral concrete and gray walls
-        float u = d - 0.14;
-        float dEx = saturate((0.5 * (u + sqrt(u * u + 0.005)) - 0.008421936) * 1.172292944);
-        float tFull = clamp(1.0 - 0.92 * dEx, 0.16, 1.0);
-        res = clamp(SafePow(tFull, kOpt), 0.16, 1.0);
-    }
-    return res;
+    // Smooth natural-albedo prior (0.14 linear, k=0.005) avoids blackening clean neutral concrete and gray walls
+    float u = d - 0.14;
+    float dEx = saturate((0.5 * (u + sqrt(u * u + 0.005)) - 0.008421936) * 1.172292944);
+    float tFull = clamp(1.0 - 0.92 * dEx, 0.16, 1.0);
+    return clamp(SafePow(tFull, kOpt), 0.16, 1.0);
 }
 
 // Smooth quartic Meng sky tolerance and bright-neutral guard protect skies, clouds and snow
@@ -373,38 +362,6 @@ float4 BoxFilter1D(sampler s, float2 uv, float2 axisStep)
     return acc * (1.0 / 21.0);
 }
 
-// Separable 11-tap depth-aware bilateral smooth isolates distinct depth planes and sky ridges
-float4 DepthBilateral1D(sampler s, int2 pos, int2 axisDir)
-{
-    int2 last = int2(SD_DEHAZE_WORK_W, SD_DEHAZE_WORK_H) - 1;
-    float2 center = tex2Dfetch(s, clamp(pos, int2(0, 0), last)).xy;
-    float4 res = float4(center.x, -1.0, 0.0, 0.0);
-    if (center.y >= 0.0)
-    {
-        int stepPx = max((int)round((float)(SD_DEHAZE_WORK_H) * (2.0 / 270.0)), 1);
-        float num = 0.0;
-        float den = 0.0;
-
-        [unroll]
-        for (int k = -5; k <= 5; ++k)
-        {
-            float2 nb = tex2Dfetch(s, clamp(pos + axisDir * (k * stepPx), int2(0, 0), last)).xy;
-            [flatten]
-            if (nb.y >= 0.0)
-            {
-                float dz = (nb.x - center.x) * (1.0 / 0.045);
-                float w = exp(-0.5 * dz * dz - 0.04 * (float)(k * k));
-                num += w * nb.y;
-                den += w;
-            }
-        }
-
-        float tOut = (den > 1e-6) ? (num * rcp(den)) : center.y;
-        res = float4(center.x, tOut, 0.0, 0.0);
-    }
-    return res;
-}
-
 // Positive ternary forces FXC strict lt so zero, negative and NaN cAmount all cull helper passes
 void VS_SD_Dehaze_RT(in uint id : SV_VertexID, out float4 position : SV_Position, out float2 texcoord : TEXCOORD)
 {
@@ -412,16 +369,9 @@ void VS_SD_Dehaze_RT(in uint id : SV_VertexID, out float4 position : SV_Position
     position = (cAmount > 0.0) ? position : float4(2.0, 2.0, 0.0, 1.0);
 }
 
-void VS_SD_Dehaze_ColorOnly(in uint id : SV_VertexID, out float4 position : SV_Position, out float2 texcoord : TEXCOORD)
-{
-    PostProcessVS(id, position, texcoord);
-    bool active = (cAmount > 0.0) && (clamp(cTechnique, 0, 1) == 0);
-    position = active ? position : float4(2.0, 2.0, 0.0, 1.0);
-}
-
 // 64x64 stratified 2x2 patch grid estimates diffuse airlight and global dark-floor coverage
 void PS_SD_Dehaze_Airlight64(float4 vpos : SV_Position, float2 texcoord : TEXCOORD,
-    out float4 rtAir : SV_Target0, out float rtDark : SV_Target1)
+    out float4 rtAir : SV_Target0, out float2 rtDark : SV_Target1)
 {
     int tech = clamp(cTechnique, 0, 1);
     float2 stepUv = float2(0.5 / 128.0, 0.5 / 128.0);
@@ -462,28 +412,31 @@ void PS_SD_Dehaze_Airlight64(float4 vpos : SV_Position, float2 texcoord : TEXCOO
     float dcCap = min(dc, 1.05);
     float yCap = min(Y, 1.05);
     float wDc = (dcCap * dcCap) * (yCap * yCap) * 64.0;
-    float wDepth = (tech == 1) ? smoothstep(0.20, 0.55, zMin) : 1.0;
+    float wDepth = (tech == 1) ? smoothstep(0.015, 0.15, zMin) : 1.0;
     float w = wBorder * wSmooth * wHi * wSat * wDc * wDepth;
 
     float yCapped = C2Knee(Y, 0.95, 0.15);
     float3 cCap = (Y > 1e-6) ? (cSm * (yCapped * rcp(Y))) : cSm;
     rtAir = float4(SanitizeFinite(cCap * w, 0.0, 65504.0), SanitizeFinite(w, 0.0, 65504.0));
     // Normalized border-weighted dark coverage distinguishes globally fogged frames from clear scenes
-    rtDark = SanitizeFinite(exp(-14.0 * min(dc, 4.0)) * wBorder * 1.1814745, 0.0, 65504.0);
+    rtDark = float2(
+        SanitizeFinite(exp(-14.0 * min(dc, 4.0)) * wBorder * 1.1814745, 0.0, 65504.0),
+        (tech == 1) ? ((zMin < 0.999) ? 1.0 : 0.0) : 1.0
+    );
 }
 
 void PS_SD_Dehaze_AirlightDown8(float4 vpos : SV_Position, float2 texcoord : TEXCOORD,
-    out float4 rtAir : SV_Target0, out float rtDark : SV_Target1)
+    out float4 rtAir : SV_Target0, out float2 rtDark : SV_Target1)
 {
     rtAir = Downsample8x8(sSD_Dehaze_Air64, texcoord, 1.0 / 64.0);
-    rtDark = Downsample8x8(sSD_Dehaze_Dark64, texcoord, 1.0 / 64.0).x;
+    rtDark = Downsample8x8(sSD_Dehaze_Dark64, texcoord, 1.0 / 64.0).xy;
 }
 
 void PS_SD_Dehaze_AirlightDown1(float4 vpos : SV_Position, float2 texcoord : TEXCOORD,
-    out float4 rtAir : SV_Target0, out float rtDark : SV_Target1)
+    out float4 rtAir : SV_Target0, out float2 rtDark : SV_Target1)
 {
     rtAir = Downsample8x8(sSD_Dehaze_Air8, texcoord, 1.0 / 8.0);
-    rtDark = Downsample8x8(sSD_Dehaze_Dark8, texcoord, 1.0 / 8.0).x;
+    rtDark = Downsample8x8(sSD_Dehaze_Dark8, texcoord, 1.0 / 8.0).xy;
 }
 
 // 4x1 RGBA32F persistent temporal state machine for flicker-free airlight and global haze floor:
@@ -611,7 +564,10 @@ float4 PS_SD_Dehaze_TemporalCopy(float4 vpos : SV_Position, float2 texcoord : TE
             float tintRem = SanitizeFinite(cTintRemoval, 0.0, 1.0);
             float3 effA = lerp(float3(yA, yA, yA), rawA, tintRem);
             float y2 = yA * yA;
-            float wLit = (s0.w >= 0.5) ? (y2 * rcp(y2 + 0.0025)) : 0.0;
+            int tech = clamp(cTechnique, 0, 1);
+            float depthCov = (tech == 1) ? SanitizeFinite(tex2Dlod(sSD_Dehaze_Dark1, float4(0.5, 0.5, 0.0, 0.0)).y, 0.0, 1.0) : 1.0;
+            float wDepthValid = (tech == 1) ? saturate(depthCov * 500.0) : 1.0;
+            float wLit = (s0.w >= 0.5) ? (y2 * rcp(y2 + 0.0025) * wDepthValid) : 0.0;
             st = float4(max(effA, 1e-4), wLit);
         }
     }
@@ -619,10 +575,9 @@ float4 PS_SD_Dehaze_TemporalCopy(float4 vpos : SV_Position, float2 texcoord : TE
     return st;
 }
 
-// Downsample guide (perceptual luma in Color, non-averaged sqrt depth in Depth) and normalized dark channel
+// Downsample perceptual luma guide, normalized dark channel and highlight protection
 float4 PS_SD_Dehaze_WorkPrepass(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
 {
-    int tech = clamp(cTechnique, 0, 1);
     float hiRoll = SanitizeFinite(cHighlightRolloff, 0.0, 1.0);
     float4 airInfo = tex2Dlod(sSD_Dehaze_StateB, float4(0.875, 0.5, 0.0, 0.0));
     float3 airlight = max(SanitizeFinite(airInfo.rgb, 1e-4, 1.5), 1e-4);
@@ -633,13 +588,8 @@ float4 PS_SD_Dehaze_WorkPrepass(float4 vpos : SV_Position, float2 texcoord : TEX
 
     float3 avgPos = 0.0;
     float dMin = 65504.0;
-    bool hasValid = false;
-    // Point-sample center depth in Depth mode so depth silhouettes never average into intermediate planes
-    float zCenter = (tech == 1) ? FetchLinearizedDepth(saturate(uvCenter)) : 0.0;
-    float zGuide = sqrt(zCenter);
 
 #if SD_DEHAZE_SCALE >= 2
-    float avgW = 0.0;
     float2 subOff = (0.25 * (float)(SD_DEHAZE_SCALE)) * rcpBuf;
     [unroll]
     for (int i = 0; i < 4; ++i)
@@ -647,62 +597,22 @@ float4 PS_SD_Dehaze_WorkPrepass(float4 vpos : SV_Position, float2 texcoord : TEX
         float2 uv = saturate(uvCenter + float2(((i & 1) != 0) ? subOff.x : -subOff.x, (i >= 2) ? subOff.y : -subOff.y));
         float3 raw = SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(uv, 0.0, 0.0)).rgb, -65504.0, 65504.0);
         float3 pos = max(ToLinearWork(raw), 0.0);
-
-        float wTap = 1.0;
-        if (tech == 1)
-        {
-            float zTap = FetchLinearizedDepth(uv);
-            wTap = (EvalDepthMask(zTap) > 0.05) ? saturate(abs(sqrt(zTap) - zGuide) * (-1.0 / 0.07) + (0.10 / 0.07)) : 0.0;
-        }
-        avgPos += pos * wTap;
-        avgW += wTap;
-        if (wTap > 0.0)
-        {
-            dMin = min(dMin, lerp(1.0, Min3(pos * invA), wTap));
-            hasValid = true;
-        }
+        avgPos += pos;
+        dMin = min(dMin, Min3(pos * invA));
     }
-    avgPos *= (avgW > 1e-6) ? rcp(avgW) : 0.0;
+    avgPos *= 0.25;
 #else
     float3 raw = SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(saturate(uvCenter), 0.0, 0.0)).rgb, -65504.0, 65504.0);
     avgPos = max(ToLinearWork(raw), 0.0);
-    if (tech == 1)
-    {
-        if (EvalDepthMask(zCenter) > 0.05)
-        {
-            dMin = Min3(avgPos * invA);
-            hasValid = true;
-        }
-    }
-    else
-    {
-        dMin = Min3(avgPos * invA);
-        hasValid = true;
-    }
+    dMin = Min3(avgPos * invA);
 #endif
 
-    float guideOut = (tech == 1) ? zGuide : PerceptualGuide(WorkLuma(avgPos));
-    float dOut = hasValid ? saturate(dMin) : -1.0;
+    float guideOut = PerceptualGuide(WorkLuma(avgPos));
+    float tolA;
+    float skyGuard = EvalSkyGuard(avgPos, airlight, hiRoll, tolA);
+    float skyLift = max(skyGuard, 1.0 - rcp(min(tolA, 64.0)));
 
-    float skyLift = 0.0;
-#if !__RESHADE_PERFORMANCE_MODE__
-    [branch]
-#endif
-    if (tech == 0)
-    {
-        float tolA;
-        float skyGuard = EvalSkyGuard(avgPos, airlight, hiRoll, tolA);
-        skyLift = max(skyGuard, 1.0 - rcp(min(tolA, 64.0)));
-    }
-    else
-    {
-        // Reference-white anchored coarse highlight rolloff keeps bright mist and godrays stable across SDR and HDR
-        float hiBr = 0.5 * (WorkLuma(avgPos) + Max3(avgPos));
-        float u = saturate((hiBr - (0.66 - 0.12 * hiRoll)) * (1.0 / 0.28));
-        skyLift = u * u * (3.0 - 2.0 * u) * hiRoll;
-    }
-
-    return float4(guideOut, dOut, skyLift, 0.0);
+    return float4(guideOut, saturate(dMin), skyLift, 0.0);
 }
 
 // Separable horizontal dark-channel erosion plus 5x5 local deviation tracker for flat-surface rejection
@@ -712,106 +622,55 @@ float4 PS_SD_Dehaze_DarkMinH(float4 vpos : SV_Position, float2 texcoord : TEXCOO
     int2 last = int2(SD_DEHAZE_WORK_W, SD_DEHAZE_WORK_H) - 1;
     float4 center = tex2Dfetch(sSD_Dehaze_WorkA, clamp(pos, int2(0, 0), last));
 
-    int tech = clamp(cTechnique, 0, 1);
     int stepPx = max((int)round((float)(SD_DEHAZE_WORK_H) * (1.0 / 270.0)), 1);
     float dMin = 65504.0;
     float devH = 0.0;
-    bool anyValid = false;
 
     [unroll]
     for (int k = -3; k <= 3; ++k)
     {
         float2 nb = tex2Dfetch(sSD_Dehaze_WorkA, clamp(pos + int2(k * stepPx, 0), int2(0, 0), last)).xy;
-        [flatten]
-        if (tech == 1)
-        {
-            float wRej = saturate(abs(nb.x - center.x) * 10.0 - 0.25);
-            [flatten]
-            if (nb.y >= 0.0 && wRej < 1.0)
-            {
-                float wUse = (abs(k) == 3) ? max(wRej, 0.5) : wRej;
-                dMin = min(dMin, lerp(nb.y, 1.0, wUse));
-                anyValid = true;
-            }
-        }
-        else
-        {
-            [flatten]
-            if (nb.y >= 0.0)
-            {
-                float dUse = lerp(nb.y, 1.0, smoothstep(0.22, 0.38, center.x - nb.x));
-                dMin = min(dMin, dUse);
-                anyValid = true;
-            }
-            if (abs(k) <= 2)
-                devH = max(devH, abs(nb.x - center.x));
-        }
+        float dUse = lerp(nb.y, 1.0, smoothstep(0.22, 0.38, center.x - nb.x));
+        dMin = min(dMin, dUse);
+        if (abs(k) <= 2)
+            devH = max(devH, abs(nb.x - center.x));
     }
 
-    return float4(center.x, anyValid ? dMin : -1.0, center.z, devH);
+    return float4(center.x, dMin, center.z, devH);
 }
 
-// Separable vertical erosion, coarse transmission and Color-mode guided moments (or Depth-mode z, t)
+// Separable vertical erosion, coarse transmission and guided filter moments
 float4 PS_SD_Dehaze_DarkMinV(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
 {
     int2 pos = int2(vpos.xy);
     int2 last = int2(SD_DEHAZE_WORK_W, SD_DEHAZE_WORK_H) - 1;
     float4 center = tex2Dfetch(sSD_Dehaze_WorkB, clamp(pos, int2(0, 0), last));
 
-    int tech = clamp(cTechnique, 0, 1);
     int stepPx = max((int)round((float)(SD_DEHAZE_WORK_H) * (1.0 / 270.0)), 1);
     float dMin = 65504.0;
     float dev5 = center.w;
-    bool anyValid = false;
 
     [unroll]
     for (int k = -3; k <= 3; ++k)
     {
         float4 nb = tex2Dfetch(sSD_Dehaze_WorkB, clamp(pos + int2(0, k * stepPx), int2(0, 0), last));
-        [flatten]
-        if (tech == 1)
-        {
-            float wRej = saturate(abs(nb.x - center.x) * 10.0 - 0.25);
-            [flatten]
-            if (nb.y >= 0.0 && wRej < 1.0)
-            {
-                float wUse = (abs(k) == 3) ? max(wRej, 0.5) : wRej;
-                dMin = min(dMin, lerp(nb.y, 1.0, wUse));
-                anyValid = true;
-            }
-        }
-        else
-        {
-            [flatten]
-            if (nb.y >= 0.0)
-            {
-                float dUse = lerp(nb.y, 1.0, smoothstep(0.22, 0.38, center.x - nb.x));
-                dMin = min(dMin, dUse);
-                anyValid = true;
-            }
-            if (abs(k) <= 2)
-                dev5 = max(dev5, max(nb.w, abs(nb.x - center.x)));
-        }
+        float dUse = lerp(nb.y, 1.0, smoothstep(0.22, 0.38, center.x - nb.x));
+        dMin = min(dMin, dUse);
+        if (abs(k) <= 2)
+            dev5 = max(dev5, max(nb.w, abs(nb.x - center.x)));
     }
 
     float amt = SanitizeFinite(cAmount, 0.0, 65504.0);
     float wLit = SanitizeFinite(tex2Dlod(sSD_Dehaze_StateB, float4(0.875, 0.5, 0.0, 0.0)).w, 0.0, 1.0);
     float kOpt = EvalOpticalDepthGain(amt) * wLit;
 
-    [branch]
-    if (tech == 1)
-    {
-        float tDepth = (anyValid && kOpt > 0.0) ? lerp(EvalTransmission(dMin, kOpt, 1), 1.0, center.z) : -1.0;
-        return float4(center.x, tDepth, 0.0, 0.0);
-    }
-
     float wGlobal = SanitizeFinite(tex2Dlod(sSD_Dehaze_StateB, float4(0.625, 0.5, 0.0, 0.0)).w, 0.0, 1.0);
     // Reject flat uniform patches (walls, neutral test charts) unless the entire frame sits on a lifted fog floor
     float wLocal = max(wGlobal, smoothstep(0.0008, 0.0030, dev5));
     float tCoarse = 1.0;
-    if (anyValid && kOpt * wLocal > 0.0)
+    if (kOpt * wLocal > 0.0)
     {
-        float tRaw = EvalTransmission(dMin, kOpt * wLocal, 0);
+        float tRaw = EvalTransmission(dMin, kOpt * wLocal);
         tCoarse = lerp(tRaw, 1.0, center.z);
     }
 
@@ -820,28 +679,16 @@ float4 PS_SD_Dehaze_DarkMinV(float4 vpos : SV_Position, float2 texcoord : TEXCOO
     return float4(gc, tCoarse, gc * gc, gc * tCoarse);
 }
 
-// Color mode: horizontal guided moment blur; Depth mode: horizontal depth-aware bilateral smooth
+// Horizontal guided moment blur
 float4 PS_SD_Dehaze_BoxBlurH(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
 {
-#if !__RESHADE_PERFORMANCE_MODE__
-    [branch]
-#endif
-    if (clamp(cTechnique, 0, 1) == 1)
-        return DepthBilateral1D(sSD_Dehaze_WorkA, int2(vpos.xy), int2(1, 0));
-
     float workScale = max((float)(SD_DEHAZE_WORK_H) * (1.0 / 270.0), 0.5);
     return BoxFilter1D(sSD_Dehaze_WorkA, texcoord, float2(workScale * SD_DEHAZE_WORK_RCP.x, 0.0));
 }
 
-// Color mode: vertical moment average, ridge solve and macro haze-contrast gate; Depth mode: vertical bilateral smooth
+// Vertical moment average, ridge solve and macro haze-contrast gate
 float4 PS_SD_Dehaze_GuidedSolveV(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
 {
-#if !__RESHADE_PERFORMANCE_MODE__
-    [branch]
-#endif
-    if (clamp(cTechnique, 0, 1) == 1)
-        return DepthBilateral1D(sSD_Dehaze_WorkB, int2(vpos.xy), int2(0, 1));
-
     float workScale = max((float)(SD_DEHAZE_WORK_H) * (1.0 / 270.0), 0.5);
     float4 m = BoxFilter1D(sSD_Dehaze_WorkB, texcoord, float2(0.0, workScale * SD_DEHAZE_WORK_RCP.y));
 
@@ -884,14 +731,14 @@ float4 PS_SD_Dehaze(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_
     float3 safeSrc = SanitizeFinite(src.rgb, -65504.0, 65504.0);
     int tech = clamp(cTechnique, 0, 1);
 
-    // Exact foreground and sky bypass in Depth mode skips all color math on untouched pixels
-    float depthRaw = 0.0;
+    // Exact foreground and UI bypass in Depth mode skips all color math on untouched pixels
     float depthMask = 1.0;
+#if !__RESHADE_PERFORMANCE_MODE__
     [branch]
+#endif
     if (tech == 1)
     {
-        depthRaw = FetchLinearizedDepth(texcoord);
-        depthMask = EvalDepthMask(depthRaw);
+        depthMask = EvalDepthMask(FetchLinearizedDepth(texcoord));
         [branch]
         if (depthMask <= 0.0)
             return float4(safeSrc, src.a);
@@ -919,43 +766,16 @@ float4 PS_SD_Dehaze(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_
     float shRoll = SanitizeFinite(cShadowRolloff, 0.0, 1.0);
     float kOpt = EvalOpticalDepthGain(amt) * wLit;
     float dPx = Min3(pos * rcp(airlight));
-    float tBound = EvalTransmission(dPx, kOpt, tech);
-    float tEff = 1.0;
+    float tBound = EvalTransmission(dPx, kOpt);
 
-    [branch]
-    if (tech == 1)
-    {
-        // Native 2x2 depth-aware bilateral upsample keeps distant ridges and sky seams halo-free
-        float zFull = sqrt(depthRaw);
-        float2 wLast = float2((float)(SD_DEHAZE_WORK_W - 1), (float)(SD_DEHAZE_WORK_H - 1));
-        float2 wCoord = clamp(texcoord * float2((float)(BUFFER_WIDTH), (float)(BUFFER_HEIGHT)) * (1.0 / (float)(SD_DEHAZE_SCALE)) - 0.5, 0.0, wLast);
-        int2 p0 = (int2)floor(wCoord);
-        int2 p1 = min(p0 + 1, int2(SD_DEHAZE_WORK_W - 1, SD_DEHAZE_WORK_H - 1));
-        float2 f = wCoord - float2(p0);
+    // Fast Guided Filter upsampling aligns coarse transmission to native-resolution edges
+    float2 ab = tex2Dlod(sSD_Dehaze_WorkA, float4(texcoord * SD_DEHAZE_UV_SCALE, 0.0, 0.0)).xy;
+    float tEff = max(clamp(ab.x * (PerceptualGuide(yPos) - 0.65) + ab.y, 0.16, 1.0), tBound);
 
-        float2 s00 = tex2Dfetch(sSD_Dehaze_WorkA, p0).xy;
-        float2 s10 = tex2Dfetch(sSD_Dehaze_WorkA, int2(p1.x, p0.y)).xy;
-        float2 s01 = tex2Dfetch(sSD_Dehaze_WorkA, int2(p0.x, p1.y)).xy;
-        float2 s11 = tex2Dfetch(sSD_Dehaze_WorkA, p1).xy;
-
-        float4 dz = (float4(s00.x, s10.x, s01.x, s11.x) - zFull) * (1.0 / 0.035);
-        float4 wb = float4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
-        float4 valid = float4(s00.y >= 0.0, s10.y >= 0.0, s01.y >= 0.0, s11.y >= 0.0);
-        float4 wt = wb * exp(-0.5 * dz * dz) * valid;
-        float wTot = dot(wt, float4(1.0, 1.0, 1.0, 1.0));
-        float tUp = (dot(wt, max(float4(s00.y, s10.y, s01.y, s11.y), 0.0)) + 1e-3) * rcp(wTot + 1e-3);
-        tEff = lerp(1.0, max(clamp(tUp, 0.22, 1.0), tBound), depthMask);
-    }
-    else
-    {
-        // Fast Guided Filter upsampling aligns coarse transmission to native-resolution edges
-        float2 ab = tex2Dlod(sSD_Dehaze_WorkA, float4(texcoord * SD_DEHAZE_UV_SCALE, 0.0, 0.0)).xy;
-        tEff = max(clamp(ab.x * (PerceptualGuide(yPos) - 0.65) + ab.y, 0.16, 1.0), tBound);
-
-        float tolA;
-        float skyGuard = EvalSkyGuard(pos, airlight, hiRoll, tolA);
-        tEff = lerp(min(1.0, tEff * tolA), 1.0, skyGuard);
-    }
+    float tolA;
+    float skyGuard = EvalSkyGuard(pos, airlight, hiRoll, tolA);
+    tEff = lerp(min(1.0, tEff * tolA), 1.0, skyGuard);
+    tEff = lerp(1.0, tEff, depthMask);
 
     if (shRoll > 0.0)
     {
@@ -1067,16 +887,15 @@ technique SD_Dehaze <
     }
     pass CoeffBlurH
     {
-        VertexShader = VS_SD_Dehaze_ColorOnly;
+        VertexShader = VS_SD_Dehaze_RT;
         PixelShader = PS_SD_Dehaze_CoeffBlurH;
         RenderTarget = SD_Dehaze_TexWorkB;
     }
     pass CoeffBlurV
     {
-        VertexShader = VS_SD_Dehaze_ColorOnly;
+        VertexShader = VS_SD_Dehaze_RT;
         PixelShader = PS_SD_Dehaze_CoeffBlurV;
         RenderTarget = SD_Dehaze_TexWorkA;
-        ClearRenderTargets = false;
     }
     pass Apply
     {
