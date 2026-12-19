@@ -5,11 +5,11 @@
 
 uniform float cAmount <
     ui_type = "slider";
-    ui_min = 0.00;
+    ui_min = -1.00;
     ui_max = 1.00;
     ui_step = 0.05;
     ui_label = "Amount";
-    ui_tooltip = "Sets shadow darkening strength.\nCtrl+Click to enter values greater than 1.";
+    ui_tooltip = "Darkens shadows above 0 and lifts them below 0.\nCtrl+Click to enter values beyond -1 or 1.";
 > = 0.50;
 
 uniform float cRange <
@@ -36,7 +36,7 @@ uniform float cTechnique <
     ui_max = 1.00;
     ui_step = 0.05;
     ui_label = "Channel Mix";
-    ui_tooltip = "0 darkens RGB uniformly to keep hue and saturation.\n1 darkens each channel separately to increase saturation in shadows.";
+    ui_tooltip = "0 keeps original saturation.\n1 scales RGB channels separately, increasing shadow saturation when darkening and softening it when lifting.";
 > = 0.00;
 
 #define SD_IS_HDR (BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4)
@@ -170,11 +170,11 @@ float3 Weight(float3 s, float p, float rcpP)
 float4 PS_SD_Umbra(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
 {
     float4 src = tex2D(ReShade::BackBuffer, texcoord);
-    float amt = SanitizeFinite(cAmount, 0.0, 65504.0);
+    float amt = SanitizeFinite(cAmount, -65504.0, 65504.0);
     float bp = SanitizeFinite(cBlackPoint, 0.0, 65504.0);
 
     [branch]
-    if (amt <= 0.0 && bp <= 0.0)
+    if (amt == 0.0 && bp <= 0.0)
         return src;
 
     float3 safeRgb = SanitizeFinite(src.rgb, -65504.0, 65504.0);
@@ -224,9 +224,11 @@ float4 PS_SD_Umbra(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_T
     float sPos = max(sMax, 0.0);
 #endif
 
-    // Linear-light gain rises from 1 - k at pure black to 1 at p so RGB stays at or below Luma
+    // C1-matched linear-light gain: positive Amount darkens toward 1 - k, negative Amount lifts toward 1 + 2 while staying strictly monotonic
     float rcpP = rcp(p);
-    float k = (2.5 * amt) * rcp(1.0 + 2.5 * amt);
+    float k = (amt >= 0.0)
+        ? ((2.5 * amt) * rcp(1.0 + 2.5 * amt))
+        : ((2.5 * amt) * rcp(1.0 - 1.25 * amt));
     float w = Weight(sPos, p, rcpP);
 
     float beta = 0.0;
@@ -256,13 +258,16 @@ float4 PS_SD_Umbra(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_T
         float3 sig = max(safeRgb, 0.0);
 #endif
         float3 wc = Weight(sig, p, rcpP);
+        float uPos = saturate((p - sPos) * rcpP);
+        float3 wcUse = (amt < 0.0) ? lerp(w, wc, uPos * uPos) : wc;
 
         // Negative wide-gamut channels follow the uniform gain
-        float3 rgbLin = max(max(lin, 0.0) * (1.0 - k * wc) - beta * wc, 0.0) + min(lin, 0.0) * gain;
+        float3 rgbLin = max(max(lin, 0.0) * (1.0 - k * wcUse) - beta * wcUse, 0.0) + min(lin, 0.0) * gain;
 
-        // Fade to uniform gain across the upper half of p so chromatic transitions stay C1
+        // Fade darkening to uniform gain across the upper half of p; lift already fades C1 via uPos squared
         float t = saturate((p - sPos) * rcpP * 2.0);
-        outLin = lerp(outLin, rgbLin, techMix * t * t * (3.0 - 2.0 * t));
+        float mixW = (amt < 0.0) ? techMix : (techMix * t * t * (3.0 - 2.0 * t));
+        outLin = lerp(outLin, rgbLin, mixW);
     }
 
     return float4(FromLinearWork(outLin), src.a);
@@ -270,7 +275,7 @@ float4 PS_SD_Umbra(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_T
 
 technique SD_Umbra <
     ui_label = "SD Umbra";
-    ui_tooltip = "Deepens shadows and lowers washed-out black levels while keeping midtones and highlights unchanged.";
+    ui_tooltip = "Darkens or lifts shadows and lowers washed-out black levels while keeping midtones and highlights unchanged.";
 >
 {
     pass

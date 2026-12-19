@@ -46,7 +46,7 @@ In the game, open the ReShade overlay (**Home** tab), enable the shaders and arr
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/f9c41305-c81c-416a-a047-c85fe95b36f5
+https://github.com/user-attachments/assets/96644ab1-4034-4098-9921-d5317bcf9e51
 
 </td></tr></table>
 
@@ -63,32 +63,34 @@ Estimates scene haze color and local atmospheric veil to clear distance fog and 
 
 - **Amount** sets haze removal strength.
 - **Tint Removal** restores contrast while keeping the haze tint at 0 and removes both hazy washout and color tint at 1.
-- **Shadow Rolloff** reduces the effect in shadows.
 - **Highlight Rolloff** reduces the effect on bright surfaces and HDR highlights.
+- **Shadow Rolloff** reduces the effect in shadows.
+- **Advanced / Depth Range** shifts the foreground distance threshold in **Depth** mode; lower values include closer haze and higher values focus on distant vistas.
+- **Advanced / Freeze Haze** holds the current automatic haze estimate across camera moves.
 
 </details>
 
 ### `SD_Umbra`
 
-> Deepens shadows and lowers washed-out black levels while keeping midtones and highlights unchanged.
+> Darkens or lifts shadows and lowers washed-out black levels while keeping midtones and highlights unchanged.
 
 <details>
 <summary>Demo & Details</summary>
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/699ebd5f-b97a-4858-89bc-13bbdcc992fc
+https://github.com/user-attachments/assets/8999a062-833f-447a-a69c-fd01f9a4aa85
 
 </td></tr></table>
 
-Shadow darkening tapers off near pure black to keep fine detail visible. Saturated colors are judged by their brightest channel so vivid hues are not treated as shadows.
+Shadow darkening and lift taper off near pure black to keep pure black anchored and fine detail visible. Saturated colors are judged by their brightest channel so vivid hues are not treated as shadows.
 
 **Controls**
 
-- **Amount** sets shadow darkening strength.
+- **Amount** darkens shadows above 0 and lifts them below 0.
 - **Range** sets how far the effect extends from deep shadows toward midtones.
 - **Black Point** lowers washed-out black levels to zero; high values clip near-black detail.
-- **Channel Mix** darkens RGB uniformly at 0 and each channel separately at 1 to increase shadow saturation.
+- **Channel Mix** keeps original saturation at 0 and scales RGB channels separately at 1, increasing shadow saturation when darkening and softening it when lifting.
 
 </details>
 
@@ -101,7 +103,7 @@ Shadow darkening tapers off near pure black to keep fine detail visible. Saturat
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/6a6d4f0c-7b63-4228-bdf6-405e756f8886
+https://github.com/user-attachments/assets/2b576e56-cfa0-495a-a942-151784834ab2
 
 </td></tr></table>
 
@@ -110,8 +112,9 @@ Tracks the dominant neutral bias across locally smooth midtones and removes unif
 **Controls**
 
 - **Amount** sets cast removal strength.
-- **Cast Color** follows the scene automatically when set to any gray; selecting a tint color neutralizes that cast manually.
+- **Cast Color** follows the scene automatically when set to any gray; selecting even a subtle tint color neutralizes that cast manually.
 - **Highlight Rolloff** reduces cast removal on bright peaks and HDR highlights.
+- **Shadow Rolloff** reduces cast removal in shadows.
 - **Freeze Cast** holds the current automatic cast estimate across camera moves.
 
 </details>
@@ -125,7 +128,7 @@ Tracks the dominant neutral bias across locally smooth midtones and removes unif
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/4313f838-ca65-4a36-b084-43aefdabbbb2
+https://github.com/user-attachments/assets/b484072f-0c8e-4189-ba9d-ca90f09bab28
 
 </td></tr></table>
 
@@ -148,7 +151,7 @@ Expands or compresses tonal contrast around the pivot. Pure black, the pivot and
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/3f9e68f4-84a3-4dd0-b44c-ac0c6a60f3d5
+https://github.com/user-attachments/assets/422e6260-afd0-43f2-a935-2b7891c254a1
 
 </td></tr></table>
 
@@ -158,8 +161,8 @@ Separates medium-scale surface texture from sharp object contours so fine detail
 
 - **Amount** increases local contrast above 0 and softens fine texture below 0.
 - **Radius** sets the local contrast scale relative to screen height.
-- **Shadow Rolloff** reduces the effect in shadows.
 - **Highlight Rolloff** reduces the effect on bright peaks and HDR highlights.
+- **Shadow Rolloff** reduces the effect in shadows.
 
 </details>
 
@@ -172,7 +175,7 @@ Separates medium-scale surface texture from sharp object contours so fine detail
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/f9173a72-19d3-482a-a1f8-63b0fe76667b
+https://github.com/user-attachments/assets/ee5fe56c-0280-408e-bb4e-83315d3eb3c5
 
 </td></tr></table>
 
@@ -181,6 +184,8 @@ Cuts surface glare and deepens hazy colors. Fully saturated colors stay unchange
 **Controls**
 
 - **Amount** sets polarization strength.
+- **Warm Protect** protects red, orange and warm surfaces from polarization.
+- **Highlight Rolloff** reduces the effect on bright peaks and HDR highlights.
 - **Shadow Rolloff** reduces the effect in shadows.
 
 </details>
@@ -194,7 +199,7 @@ Cuts surface glare and deepens hazy colors. Fully saturated colors stay unchange
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/6480ff8b-a9d1-4c5e-b4d3-549f534afcfe
+https://github.com/user-attachments/assets/ef105831-54b1-4977-89ac-bebcf4e43b84
 
 </td></tr></table>
 
@@ -216,11 +221,11 @@ Estimates near-infrared reflectance from scene hues, brightening sunlit foliage 
 
 - **Amount** sets infrared filter strength.
 - **Color Shift** rotates warm hues across gold, coral, pink and scarlet in color filters; in B&W filters, it adds subtle warm or cool split toning.
-- **Preserve Luma** lets brightness shift with the filter at 0 and restores darkened tones at 1 while keeping infrared foliage bright.
-- **Advanced / Foliage Boost** brightens green tones to approximate infrared foliage reflectance.
-- **Advanced / Darken Blues** darkens blue and cyan tones, especially clear skies and water.
+- **Foliage Boost** brightens green tones to approximate infrared foliage reflectance.
+- **Darken Blues** darkens blue and cyan tones, especially clear skies and water.
+- **Advanced / Preserve Luma** lets brightness shift with the filter at 0 and restores darkened tones at 1 while keeping infrared foliage bright.
 - **Advanced / Skin Glow** brightens and gently softens skin tones for an infrared portrait glow; keep at 0 for scenes without characters.
-- **Advanced / Depth Assist** (off by default) uses the depth buffer to focus blue darkening on distant skies and cut far haze. Requires ReShade's **Generic Depth** add-on; use `DisplayDepth.fx` to verify depth alignment.
+- **Advanced / Depth Assist** (off by default) ramps blue darkening smoothly from foreground to far depth so both finite sky domes and infinity skies darken evenly while cutting distant haze. Requires ReShade's **Generic Depth** add-on; use `DisplayDepth.fx` to verify depth alignment.
 
 </details>
 
@@ -260,6 +265,7 @@ Pulls hues toward the selected palette and softens clashing colors without shift
 
 - **Amount** sets harmony strength.
 - **Key Color** follows the scene automatically when set to any gray; selecting a color locks the palette to its hue.
+- **Advanced / Highlight Rolloff** reduces palette pull on bright peaks and HDR highlights.
 - **Advanced / Skin Protect** reduces palette pull on skin tones.
 - **Advanced / Freeze Palette** holds the current automatic palette across camera moves.
 
@@ -274,7 +280,7 @@ Pulls hues toward the selected palette and softens clashing colors without shift
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/cf5ebc0c-cd7c-4acf-b96e-7db0d0c01c8d
+https://github.com/user-attachments/assets/df05f3ac-3a1b-4c83-b636-68ba0f022631
 
 </td></tr></table>
 
@@ -286,7 +292,8 @@ Unlike standard saturation, which brightens colors, **SD Subtractive Saturation*
 - **Separation** applies the effect evenly across channels and saturation levels at 0 and focuses on highly saturated colors with wider channel separation at 1.
 - **Preserve Luma** lets brightness shift with the effect at 0 and preserves perceived brightness at 1.
 - **Range** sets how far the effect extends from dark toward bright colors.
-- **Highlight Rolloff** reduces the effect on bright peaks and HDR highlights.
+- **Advanced / Highlight Rolloff** reduces the effect on bright peaks and HDR highlights.
+- **Advanced / Shadow Rolloff** reduces the effect in shadows.
 
 </details>
 
@@ -299,7 +306,7 @@ Unlike standard saturation, which brightens colors, **SD Subtractive Saturation*
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/d3e7a6bf-b557-4e44-b2d2-1f1ae69d4f81
+https://github.com/user-attachments/assets/f5316a8b-4ea6-4c92-b1cb-c890c4565061
 
 </td></tr></table>
 
@@ -310,7 +317,7 @@ Models silver-retention film processing, darkening saturated colors as it desatu
 - **Subtle** (default) protects amber and skin tones, mutes green and cyan hues and gently deepens shadows.
 - **Balanced** deepens shadows and lower midtones with uniform desaturation and color darkening.
 - **Intense** combines deep shadows, lifted upper midtones and strong desaturation.
-- **Color** skips neutral contrast and applies only desaturation, color darkening and Tone.
+- **Color** skips neutral contrast and applies Subtle's amber and skin protection, green and cyan muting, color darkening and Tone.
 
 **Controls**
 
@@ -329,7 +336,7 @@ Models silver-retention film processing, darkening saturated colors as it desatu
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/7cb06d05-64e1-4fec-97a3-444f0cc854d8
+https://github.com/user-attachments/assets/4257ade4-8985-446a-88a8-f0762e5f427f
 
 </td></tr></table>
 
@@ -344,6 +351,8 @@ Bright areas bloom softly into their surroundings while broad shadows deepen and
 
 - **Amount** sets glow and contrast strength.
 - **Radius** sets the glow spread relative to screen height.
+- **Advanced / Highlight Rolloff** reduces glow and darkening on bright surfaces and HDR highlights.
+- **Advanced / Shadow Rolloff** reduces shadow darkening while keeping pure black untouched.
 
 </details>
 
@@ -356,7 +365,7 @@ Bright areas bloom softly into their surroundings while broad shadows deepen and
 
 <table><tr><td width="560">
 
-https://github.com/user-attachments/assets/5320f77e-1882-4edc-b6a6-e6d649e22fa2
+https://github.com/user-attachments/assets/848a45e2-4b22-44a9-962a-d2a3ad5605fe
 
 </td></tr></table>
 

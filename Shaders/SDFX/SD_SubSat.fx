@@ -44,8 +44,21 @@ uniform float cHighlightRolloff <
     ui_min = 0.00;
     ui_max = 1.00;
     ui_step = 0.05;
+    ui_category = "Advanced";
+    ui_category_closed = true;
     ui_label = "Highlight Rolloff";
     ui_tooltip = "Reduces the effect on bright peaks and HDR highlights.";
+> = 0.00;
+
+uniform float cShadowRolloff <
+    ui_type = "slider";
+    ui_min = 0.00;
+    ui_max = 1.00;
+    ui_step = 0.05;
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_label = "Shadow Rolloff";
+    ui_tooltip = "Reduces the effect in shadows.";
 > = 0.00;
 
 #define SD_IS_HDR (BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4)
@@ -257,7 +270,7 @@ float3 ApplyPreserveLuma(float yIn, float yOut, float3 linOut, float rawAmt, flo
 }
 
 // HDR passes BT.709 linear in and out while SDR stays in signal space
-float3 ApplySubSatCore(float3 inputCol, float rawAmt, float sep, float pLuma, float deep, float hrol, out bool changed)
+float3 ApplySubSatCore(float3 inputCol, float rawAmt, float sep, float pLuma, float deep, float hrol, float srol, out bool changed)
 {
     changed = false;
     float3 result = inputCol;
@@ -273,7 +286,7 @@ float3 ApplySubSatCore(float3 inputCol, float rawAmt, float sep, float pLuma, fl
 
     if (chroma > max(1e-7, 1e-5 * cMax))
     {
-        float3 u = color * rcp(cMax);
+        float3 u = color * rcp(max(cMax, 1e-7));
         float3 u2 = u * u;
         float3 u4 = u2 * u2;
 
@@ -285,7 +298,21 @@ float3 ApplySubSatCore(float3 inputCol, float rawAmt, float sep, float pLuma, fl
         // Smooth L8 peak norm tracks bright primaries in SDR and peaks in HDR without channel-crossing kinks
         [branch]
         if (hrol > 0.0)
+        {
+#if SD_IS_HDR
             w *= 1.0 - hrol * smoothstep(0.40, 1.15, cMax * sqrt(sqrt(sqrt(dot(u4, u4)))));
+#else
+            w *= 1.0 - hrol * smoothstep(0.40, 1.00, cMax * sqrt(sqrt(sqrt(dot(u4, u4)))));
+#endif
+        }
+
+        // Quadratic signal-luma ease keeps dark ramps monotonic while staying orthogonal to bright highlights
+        [branch]
+        if (srol > 0.0)
+        {
+            float sh = saturate(1.0 - LinLuma(color) * (1.0 / 0.55));
+            w *= 1.0 - srol * (sh * sh);
+        }
 
         if (w > 0.0)
         {
@@ -334,7 +361,7 @@ float3 ApplySubSatCore(float3 inputCol, float rawAmt, float sep, float pLuma, fl
                 }
                 float negScale = (pLuma > 0.0)
                     ? (resWork.r + resWork.g + resWork.b) * rcp(max(color.r + color.g + color.b, 1e-30))
-                    : lerp(1.0, (outColor.r + outColor.g + outColor.b) * rcp(color.r + color.g + color.b), w);
+                    : lerp(1.0, (outColor.r + outColor.g + outColor.b) * rcp(max(color.r + color.g + color.b, 1e-30)), w);
                 result = resWork + neg * negScale;
 #endif
             }
@@ -375,8 +402,17 @@ float3 ApplySubSatCore(float3 inputCol, float rawAmt, float sep, float pLuma, fl
                 linDes = max(linDes, 0.0);
 #endif
                 float yDes = LinLuma(linDes);
+#if BUFFER_COLOR_SPACE == 2
+                // Outside the physical LMS cone Oklab luma can cross zero, so blend smoothly to exact-luma linear desaturation
+                float3 linLin = lerp(linIn, float3(yIn, yIn, yIn), desT);
+                float rY = (yIn > 1e-30) ? (yDes * rcp(max(yIn, 1e-30))) : 0.0;
+                float wOk = smoothstep(0.45, 0.75, rY) * (1.0 - smoothstep(1.60, 2.50, rY));
+                float3 linOk = linDes * (yIn * rcp(max(yDes, max(0.45 * yIn, 1e-30))));
+                linDes = lerp(linLin, linOk, wOk);
+#else
                 if (yIn > 1e-30 && yDes > 1e-30)
-                    linDes *= yIn * rcp(yDes);
+                    linDes *= yIn * rcp(max(yDes, 1e-30));
+#endif
                 float kLift = (0.18 + 0.28 * sep) * a * w * sHigh * (1.0 - pLuma);
                 // Rational cap keeps exp2 finite at arbitrary Ctrl+Click negative amounts
                 float liftGain = exp2(kLift * rcp(1.0 + 0.70 * kLift));
@@ -525,6 +561,7 @@ void PS_SD_SubSat_Prepass(float4 vpos : SV_Position, float2 texcoord : TEXCOORD,
     float pLuma = SanitizeFinite(cPreserveLuma, 0.0, 1.0);
     float deep = 1.0 - SanitizeFinite(cRange, 0.0, 1.0);
     float hrol = SanitizeFinite(cHighlightRolloff, 0.0, 1.0);
+    float srol = SanitizeFinite(cShadowRolloff, 0.0, 1.0);
     float2 rcpSize = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
     float resScale = max((float)(BUFFER_HEIGHT) * (1.0 / 1080.0), 1.0);
 
@@ -544,9 +581,9 @@ void PS_SD_SubSat_Prepass(float4 vpos : SV_Position, float2 texcoord : TEXCOORD,
 #endif
     bool dummy;
 #if SD_IS_HDR
-    float3 d0 = ApplySubSatCore(lin, rawAmt, sep, pLuma, deep, hrol, dummy) - lin;
+    float3 d0 = ApplySubSatCore(lin, rawAmt, sep, pLuma, deep, hrol, srol, dummy) - lin;
 #else
-    float3 d0 = ToEdgeLin(ApplySubSatCore(safeSrc, rawAmt, sep, pLuma, deep, hrol, dummy)) - lin;
+    float3 d0 = ToEdgeLin(ApplySubSatCore(safeSrc, rawAmt, sep, pLuma, deep, hrol, srol, dummy)) - lin;
 #endif
 
     // Two-stride flatness prior gives weight 1 on color plateaus and near 0 on blur transition slopes
@@ -609,14 +646,15 @@ float4 PS_SD_SubSat(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_
     float pLuma = SanitizeFinite(cPreserveLuma, 0.0, 1.0);
     float deep = 1.0 - SanitizeFinite(cRange, 0.0, 1.0);
     float hrol = SanitizeFinite(cHighlightRolloff, 0.0, 1.0);
+    float srol = SanitizeFinite(cShadowRolloff, 0.0, 1.0);
 
     float3 lin = ToEdgeLin(safeSrc);
     bool ptChanged;
 #if SD_IS_HDR
-    float3 oPtLin = ApplySubSatCore(lin, rawAmt, sep, pLuma, deep, hrol, ptChanged);
+    float3 oPtLin = ApplySubSatCore(lin, rawAmt, sep, pLuma, deep, hrol, srol, ptChanged);
     float3 d0 = oPtLin - lin;
 #else
-    float3 outPt = ApplySubSatCore(safeSrc, rawAmt, sep, pLuma, deep, hrol, ptChanged);
+    float3 outPt = ApplySubSatCore(safeSrc, rawAmt, sep, pLuma, deep, hrol, srol, ptChanged);
     float3 d0 = ToEdgeLin(outPt) - lin;
 #endif
 
@@ -651,7 +689,10 @@ float4 PS_SD_SubSat(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_
     }
 
 #if SD_IS_HDR
-    return float4(ptChanged ? FromLinear709(oPtLin) : safeSrc, src.a);
+    [branch]
+    if (!ptChanged)
+        return float4(safeSrc, src.a);
+    return float4(FromLinear709(oPtLin), src.a);
 #else
     return float4(outPt, src.a);
 #endif

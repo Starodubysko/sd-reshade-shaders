@@ -32,6 +32,17 @@ uniform float3 cKeyColor <
     ui_tooltip = "Follows the scene automatically when set to any gray.\nPick a color to lock the palette to its hue.";
 > = float3(0.50, 0.50, 0.50);
 
+uniform float cHighlightRolloff <
+    ui_type = "slider";
+    ui_min = 0.00;
+    ui_max = 1.00;
+    ui_step = 0.05;
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_label = "Highlight Rolloff";
+    ui_tooltip = "Reduces palette pull on bright peaks and HDR highlights.";
+> = 0.00;
+
 uniform float cSkinProtect <
     ui_type = "slider";
     ui_min = 0.00;
@@ -247,7 +258,7 @@ float KeyColorSat(float3 keyRgb)
 {
     float3 k = SanitizeFinite(keyRgb, 0.0, 1.0);
     float mx = Max3(k);
-    return (mx > 1e-6) ? ((mx - Min3(k)) / mx) : 0.0;
+    return (mx > 1e-6) ? ((mx - Min3(k)) / max(mx, 1e-6)) : 0.0;
 }
 
 float WrapAngle(float a)
@@ -264,7 +275,7 @@ float KeyColorHue(float3 keyRgb)
 #endif
     float3 lab = LinearToOklab(max(lin, 0.0));
     float len2 = lab.y * lab.y + lab.z * lab.z;
-    return (len2 > 1e-20) ? WrapAngle(atan2(lab.z, lab.y)) : 0.0;
+    return (len2 > 1e-20) ? WrapAngle(atan2(lab.z, (len2 > 1e-20) ? lab.y : 1.0)) : 0.0;
 }
 
 // Template rotational symmetry order wraps temporal deltas along the shortest equivalent palette path
@@ -488,8 +499,9 @@ float4 PS_SD_Harmony_TemporalUpdate(float4 vpos : SV_Position, float2 texcoord :
     float4 pr811   = tex2Dlod(sSD_Harmony_StateB, float4(0.85, 0.5, 0.0, 0.0));
     float4 pr1215  = tex2Dlod(sSD_Harmony_StateB, float4(0.95, 0.5, 0.0, 0.0));
 
-    float prevPhi = (prev0.x >= 0.0 && prev0.x <= TWO_PI) ? prev0.x : 0.0;
-    float prevValid = (prev0.y >= 0.5 && prev0.y <= 1.5) ? 1.0 : 0.0;
+    bool phiValid = (prev0.x >= 0.0 && prev0.x <= TWO_PI);
+    float prevPhi = phiValid ? prev0.x : 0.0;
+    float prevValid = (phiValid && prev0.y >= 0.5 && prev0.y <= 1.5) ? 1.0 : 0.0;
     float prevHarmony = (prev0.z >= -0.5 && prev0.z <= 4.5) ? prev0.z : -1.0;
     float prevCutPending = (prev0.w >= 0.5 && prev0.w <= 1.5) ? 1.0 : 0.0;
     float prevFrameMod = (prev1.x >= 0.0 && prev1.x <= FRAME_MOD) ? prev1.x : 0.0;
@@ -521,7 +533,7 @@ float4 PS_SD_Harmony_TemporalUpdate(float4 vpos : SV_Position, float2 texcoord :
         float totalWScaled = dot(h03 + h47 + h811 + h1215, float4(1.0, 1.0, 1.0, 1.0));
         float totalW = totalWScaled * (1.0 / 256.0);
 
-        // Monochrome or pure-black frames hold existing valid state (preserving prevHarmony so switches still snap later)
+        // Monochrome or pure black frames hold existing valid state (preserving prevHarmony so switches still snap later)
         [branch]
         if (totalW <= 1e-6)
         {
@@ -790,6 +802,26 @@ float4 PS_SD_Harmony(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV
     if (inMax - inMin <= max(1e-7, 1e-5 * inMax))
         return float4(safeSrc, src.a);
 
+    // Smooth L8 peak norm protects bright peaks and HDR emissives without channel-crossing kinks
+    float hlRoll = SanitizeFinite(cHighlightRolloff, 0.0, 1.0);
+    float hlKeep = 1.0;
+    [branch]
+    if (hlRoll > 0.0)
+    {
+        float3 uP = pos * rcp(max(inMax, 1e-30));
+        float3 uP2 = uP * uP;
+        float3 uP4 = uP2 * uP2;
+        float peakP = sqrt(inMax * sqrt(sqrt(sqrt(dot(uP4, uP4)))));
+#if SD_IS_HDR
+        hlKeep = 1.0 - hlRoll * smoothstep(0.55, 1.50, peakP);
+#else
+        hlKeep = 1.0 - hlRoll * smoothstep(0.55, 1.00, peakP);
+#endif
+        [branch]
+        if (hlKeep <= 0.0)
+            return float4(safeSrc, src.a);
+    }
+
     int tech = clamp(cTechnique, 0, 1);
     int harmony = clamp(cHarmony, 0, 3);
     float phi = SanitizeFinite(tex2Dlod(sSD_Harmony_StateB, float4(0.15, 0.5, 0.0, 0.0)).z, 0.0, 6.2831853072);
@@ -811,7 +843,7 @@ float4 PS_SD_Harmony(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV
     float lambdaEff = ((tech == 0) ? 0.75 : 0.85) * effScale;
 
     float skinProt = SanitizeFinite(cSkinProtect, 0.0, 1.0);
-    float skinKeep = 1.0;
+    float effKeep = hlKeep;
     [branch]
     if (skinProt > 0.0)
     {
@@ -822,9 +854,9 @@ float4 PS_SD_Harmony(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV
         float skC = max(dot(lab.yz, float2(0.6018150232, 0.7986355100)) * rcp(C), 0.0);
         float sk2 = skC * skC;
         float sk4 = sk2 * sk2;
-        skinKeep = 1.0 - skinProt * (skP.x * skP.y) * (sk4 * sk4 * sk2);
-        lambdaEff *= skinKeep;
+        effKeep *= 1.0 - skinProt * (skP.x * skP.y) * (sk4 * sk4 * sk2);
     }
+    lambdaEff *= effKeep;
 
     float dh = lambdaEff * u1;
     float hNew = h + dh;
@@ -853,7 +885,7 @@ float4 PS_SD_Harmony(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV
         float align = aAlign * aAlign;
         float cSq = C * C;
         float resBand = (cSq / (cSq + 0.000036)) * exp(-(S * S) * (1.0 / 0.025));
-        resGain = 0.55 * effScale * skinKeep * align * resBand;
+        resGain = 0.55 * effScale * effKeep * align * resBand;
         C1 *= 1.0 + resGain;
     }
 
@@ -901,7 +933,7 @@ float4 PS_SD_Harmony(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV
     float squeeze;
     if (inMax < 1.0)
     {
-        float u = 1.0 - inMax;
+        float u = max(1.0 - inMax, 0.0);
         float aHead = 0.25 * inMax;
         float bHead = (u * u) / (u + 0.15);
         float invSum = rcp(max(aHead + bHead, 1e-30));
@@ -910,7 +942,7 @@ float4 PS_SD_Harmony(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV
     }
     else
     {
-        float v = inMax - 1.0;
+        float v = max(inMax - 1.0, 0.0);
         float invDen = rcp(v + 0.25);
         float v2Den = (v * v) * invDen;
         head = 0.25 * v2Den;

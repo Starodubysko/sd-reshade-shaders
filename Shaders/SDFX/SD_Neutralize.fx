@@ -15,7 +15,7 @@ uniform float cAmount <
 uniform float3 cCastColor <
     ui_type = "color";
     ui_label = "Cast Color";
-    ui_tooltip = "Follows the scene automatically when set to any gray.\nPick a tint color to neutralize that cast manually.";
+    ui_tooltip = "Follows the scene automatically when set to any gray.\nPick even a subtle tint color to neutralize that cast manually.";
 > = float3(0.50, 0.50, 0.50);
 
 uniform float cHighlightRolloff <
@@ -25,6 +25,15 @@ uniform float cHighlightRolloff <
     ui_step = 0.05;
     ui_label = "Highlight Rolloff";
     ui_tooltip = "Reduces cast removal on bright peaks and HDR highlights.";
+> = 0.00;
+
+uniform float cShadowRolloff <
+    ui_type = "slider";
+    ui_min = 0.00;
+    ui_max = 1.00;
+    ui_step = 0.05;
+    ui_label = "Shadow Rolloff";
+    ui_tooltip = "Reduces cast removal in shadows.";
 > = 0.00;
 
 uniform bool cFreezeCast <
@@ -228,7 +237,7 @@ float2 CastColorUv(float3 castRgb)
         float2 uv = Lin709ToUv(max(lin, 0.04 * mx));
         float r = sqrt(dot(uv, uv));
         float rSafe = C2Knee(r, 0.65, 0.35);
-        res = (r > 1e-7) ? (uv * (rSafe * rcp(r))) : float2(0.0, 0.0);
+        res = (r > 1e-7) ? (uv * (rSafe * rcp(max(r, 1e-7)))) : float2(0.0, 0.0);
     }
     return res;
 }
@@ -320,7 +329,7 @@ float4 FetchM8(int idx)
 void VS_SD_Neutralize_Analysis(in uint id : SV_VertexID, out float4 position : SV_Position, out float2 texcoord : TEXCOORD)
 {
     PostProcessVS(id, position, texcoord);
-    bool active = (cAmount > 0.0) && (CastColorSat(cCastColor) < 0.04);
+    bool active = (cAmount > 0.0) && (CastColorSat(cCastColor) < 0.008);
     position = active ? position : float4(2.0, 2.0, 0.0, 1.0);
 }
 
@@ -381,7 +390,7 @@ void PS_SD_Neutralize_Prepass64(float4 vpos : SV_Position, float2 texcoord : TEX
     float cellW = 0.0;
     if (sumW > 1e-6)
     {
-        float invW = rcp(sumW);
+        float invW = rcp(max(sumW, 1e-6));
         cellUv = sumUv * invW;
         float2 v2 = max(sumUv2 * invW - cellUv * cellUv, 0.0);
         float localVar = v2.x + v2.y;
@@ -391,7 +400,7 @@ void PS_SD_Neutralize_Prepass64(float4 vpos : SV_Position, float2 texcoord : TEX
     }
     else if (sumDivW > 1e-6)
     {
-        cellUv = sumDivUv * rcp(sumDivW);
+        cellUv = sumDivUv * rcp(max(sumDivW, 1e-6));
     }
 
     // 16x scale keeps tiny weights well above FP16 subnormals while peaking safely at 256
@@ -444,7 +453,7 @@ float4 PS_SD_Neutralize_ModeSeed(float4 vpos : SV_Position, float2 texcoord : TE
             float4 m = FetchM8(j);
             if (m.z > 1e-6)
             {
-                float2 p = clamp(m.xy * rcp(m.z), -3.0, 3.0);
+                float2 p = clamp(m.xy * rcp(max(m.z, 1e-6)), -3.0, 3.0);
                 float2 dA = p - cA;
                 float2 dB = p - cB;
                 float wA = m.z * exp(-dot(dA, dA) * INV_2H2);
@@ -457,9 +466,9 @@ float4 PS_SD_Neutralize_ModeSeed(float4 vpos : SV_Position, float2 texcoord : TE
         }
 
         if (denA > 1e-6)
-            cA = numA * rcp(denA);
+            cA = numA * rcp(max(denA, 1e-6));
         if (denB > 1e-6)
-            cB = numB * rcp(denB);
+            cB = numB * rcp(max(denB, 1e-6));
     }
 
     float massA = 0.0;
@@ -470,7 +479,7 @@ float4 PS_SD_Neutralize_ModeSeed(float4 vpos : SV_Position, float2 texcoord : TE
         float4 m = FetchM8(k);
         if (m.z > 1e-6)
         {
-            float2 p = clamp(m.xy * rcp(m.z), -3.0, 3.0);
+            float2 p = clamp(m.xy * rcp(max(m.z, 1e-6)), -3.0, 3.0);
             float2 dA = p - cA;
             float2 dB = p - cB;
             massA += m.z * exp(-dot(dA, dA) * INV_2H2);
@@ -532,7 +541,7 @@ float4 PS_SD_Neutralize_TemporalUpdate(float4 vpos : SV_Position, float2 texcoor
 {
     // Clear valid flag while inactive or manually locked so resuming Auto snaps cleanly
     [branch]
-    if (SanitizeFinite(cAmount, 0.0, 65504.0) <= 0.0 || CastColorSat(cCastColor) >= 0.04)
+    if (SanitizeFinite(cAmount, 0.0, 65504.0) <= 0.0 || CastColorSat(cCastColor) >= 0.008)
         return float4(0.0, 0.0, 0.0, 0.0);
 
     const float FRAME_MOD = 65536.0;
@@ -540,8 +549,9 @@ float4 PS_SD_Neutralize_TemporalUpdate(float4 vpos : SV_Position, float2 texcoor
     float4 prev0 = tex2Dlod(sSD_Neutralize_StateB, float4(0.1, 0.5, 0.0, 0.0));
     float4 prev1 = tex2Dlod(sSD_Neutralize_StateB, float4(0.3, 0.5, 0.0, 0.0));
 
-    float2 prevUv = float2(SanitizeFinite(prev0.x, -2.0, 2.0), SanitizeFinite(prev0.y, -2.0, 2.0));
-    float prevValid = (prev0.z >= 0.5 && prev0.z <= 1.5) ? 1.0 : 0.0;
+    bool prevUvValid = (prev0.x >= -2.0 && prev0.x <= 2.0) && (prev0.y >= -2.0 && prev0.y <= 2.0);
+    float2 prevUv = prevUvValid ? prev0.xy : float2(0.0, 0.0);
+    float prevValid = (prevUvValid && prev0.z >= 0.5 && prev0.z <= 1.5) ? 1.0 : 0.0;
     float prevCutPending = (prev0.w >= 0.5 && prev0.w <= 1.5) ? 1.0 : 0.0;
 
     float2 rawPrevUv = float2(SanitizeFinite(prev1.x, -2.0, 2.0), SanitizeFinite(prev1.y, -2.0, 2.0));
@@ -563,7 +573,7 @@ float4 PS_SD_Neutralize_TemporalUpdate(float4 vpos : SV_Position, float2 texcoor
         float sumWCell = max(r0.w, 0.0);
         float sumWDiv = max(r1.w, 0.0);
 
-        // Pure-black or empty frames hold valid state rather than resetting to an arbitrary gain
+        // Pure black or empty frames hold valid state rather than resetting to an arbitrary gain
         [branch]
         if (sumWk <= 1e-5 || sumWCell <= 1e-5 || sumWDiv <= 1e-5)
         {
@@ -640,7 +650,7 @@ float4 PS_SD_Neutralize_TemporalUpdate(float4 vpos : SV_Position, float2 texcoor
                         float alpha = 1.0 - exp(-dtSec * rate);
                         float maxStep = 0.18 * dtSec;
                         float stepLen = min(alpha * excess, maxStep);
-                        newUv = prevUv + delta * (stepLen * rcp(dist));
+                        newUv = prevUv + delta * (stepLen * rcp(max(dist, DEAD_ZONE)));
                     }
                     else
                     {
@@ -681,7 +691,7 @@ float4 PS_SD_Neutralize_TemporalCopy(float4 vpos : SV_Position, float2 texcoord 
     float2 autoUv = float2(SanitizeFinite(st0.x, -2.0, 2.0), SanitizeFinite(st0.y, -2.0, 2.0));
 
     float castSat = CastColorSat(cCastColor);
-    float manualMix = smoothstep(0.0, 0.04, castSat);
+    float manualMix = smoothstep(0.002, 0.008, castSat);
     float2 finalUv = autoUv;
 
     [branch]
@@ -788,11 +798,18 @@ float4 PS_SD_Neutralize(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) :
 #endif
 
     float hlRoll = SanitizeFinite(cHighlightRolloff, 0.0, 1.0);
+    float shRoll = SanitizeFinite(cShadowRolloff, 0.0, 1.0);
     [branch]
-    if (hlRoll > 0.0)
+    if (hlRoll > 0.0 || shRoll > 0.0)
     {
-        float wHl = 1.0 - hlRoll * smoothstep(0.60, 1.20, sqrt(inMax));
-        outWork = lerp(workLin, outWork, wHl);
+        float sigMax = sqrt(inMax);
+#if SD_IS_HDR
+        float wHl = 1.0 - hlRoll * smoothstep(0.60, 1.25, sigMax);
+#else
+        float wHl = 1.0 - hlRoll * smoothstep(0.50, 1.00, sigMax);
+#endif
+        float wSh = 1.0 - shRoll * (1.0 - smoothstep(0.05, 0.50, sigMax));
+        outWork = lerp(workLin, outWork, wHl * wSh);
     }
 
     return float4(FromLinearWork(outWork), src.a);

@@ -28,6 +28,28 @@ uniform float cRadius <
     ui_tooltip = "Sets the glow spread relative to screen height.";
 > = 0.50;
 
+uniform float cHighlightRolloff <
+    ui_type = "slider";
+    ui_min = 0.00;
+    ui_max = 1.00;
+    ui_step = 0.05;
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_label = "Highlight Rolloff";
+    ui_tooltip = "Reduces glow and darkening on bright surfaces and HDR highlights.";
+> = 0.00;
+
+uniform float cShadowRolloff <
+    ui_type = "slider";
+    ui_min = 0.00;
+    ui_max = 1.00;
+    ui_step = 0.05;
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_label = "Shadow Rolloff";
+    ui_tooltip = "Reduces shadow darkening while keeping pure black untouched.";
+> = 0.00;
+
 #define SD_IS_HDR (BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4)
 
 // Target nits for scRGB and HDR10 (ITU-R BT.2408 default)
@@ -73,6 +95,8 @@ sampler sSD_Orton_D2 { Texture = SD_Orton_TexD2; AddressU = CLAMP; AddressV = CL
 float SanitizeFinite(float x, float lo, float hi) { return (x >= lo) ? ((x <= hi) ? x : hi) : ((x < lo) ? lo : 0.0); }
 
 float3 SanitizeFinite(float3 x, float lo, float hi) { return float3(SanitizeFinite(x.r, lo, hi), SanitizeFinite(x.g, lo, hi), SanitizeFinite(x.b, lo, hi)); }
+
+float Max3(float3 c) { return max(c.r, max(c.g, c.b)); }
 
 // Guard 0 avoids log2(0) NaN while keeping zero inputs exact
 float3 SafePow(float3 x, float e) { return x > 0.0 ? pow(max(x, 1e-30), e) : float3(0.0, 0.0, 0.0); }
@@ -158,6 +182,7 @@ float3 Screen(float3 v)
     return s * (2.0 - s);
 }
 
+#if SD_ORTON_LEVELS >= 1
 // 13-tap overlapping box filter for 2:1 downsampling without firefly shimmer
 float3 JimenezDown(sampler s, float2 uv, float2 stepUv)
 {
@@ -179,6 +204,7 @@ float3 JimenezDown(sampler s, float2 uv, float2 stepUv)
           + tex2Dlod(s, float4(uv + float2( d2.x,  d2.y), 0.0, 0.0)).rgb) * 0.03125;
     return sum;
 }
+#endif
 
 float3 Blur(sampler s, float2 texcoord, float2 axis)
 {
@@ -304,14 +330,34 @@ float4 PS_SD_Orton(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_T
         gain = blurred * (3.0 - 2.0 * Screen(v));
     }
 
+    float hr = SanitizeFinite(cHighlightRolloff, 0.0, 1.0);
+    float sr = SanitizeFinite(cShadowRolloff, 0.0, 1.0);
+    float effAmt = amt;
+    [branch]
+    if (hr > 0.0 || sr > 0.0)
+    {
+        float vMax = max(Max3(v), 0.0);
+        if (sr > 0.0)
+            gain += max(1.0 - gain, 0.0) * (sr * (1.0 - smoothstep(0.0, 0.55, vMax)));
+        if (hr > 0.0)
+        {
+#if SD_IS_HDR
+            float over = max(vMax - 1.0, 0.0);
+            effAmt *= (1.0 - hr * smoothstep(0.55, 1.35, vMax)) * rcp(1.0 + 2.0 * hr * over * over);
+#else
+            effAmt *= 1.0 - hr * smoothstep(0.45, 1.0, vMax);
+#endif
+        }
+    }
+
 #if SD_IS_HDR
     // Smooth positive-sum gain avoids channel-crossing jumps while keeping BT.2020 primaries in gamut
-    float3 outPosLin = SrgbToLinear(max(v, 0.0) * lerp(float3(1.0, 1.0, 1.0), gain, amt));
+    float3 outPosLin = SrgbToLinear(max(v, 0.0) * lerp(float3(1.0, 1.0, 1.0), gain, effAmt));
     float3 posLin = max(vLin, 0.0);
     float linGain = (outPosLin.r + outPosLin.g + outPosLin.b) * rcp(max(posLin.r + posLin.g + posLin.b, 1e-30));
     return float4(FromLinearWork(outPosLin + min(vLin, 0.0) * linGain), src.a);
 #else
-    return float4(v * lerp(float3(1.0, 1.0, 1.0), gain, amt), src.a);
+    return float4(v * lerp(float3(1.0, 1.0, 1.0), gain, effAmt), src.a);
 #endif
 }
 

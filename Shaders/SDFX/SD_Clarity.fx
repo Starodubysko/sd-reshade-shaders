@@ -21,15 +21,6 @@ uniform float cRadius <
     ui_tooltip = "Sets the local contrast scale relative to screen height.";
 > = 0.50;
 
-uniform float cShadowRolloff <
-    ui_type = "slider";
-    ui_min = 0.00;
-    ui_max = 1.00;
-    ui_step = 0.05;
-    ui_label = "Shadow Rolloff";
-    ui_tooltip = "Reduces the effect in shadows.";
-> = 0.00;
-
 uniform float cHighlightRolloff <
     ui_type = "slider";
     ui_min = 0.00;
@@ -37,6 +28,15 @@ uniform float cHighlightRolloff <
     ui_step = 0.05;
     ui_label = "Highlight Rolloff";
     ui_tooltip = "Reduces the effect on bright peaks and HDR highlights.";
+> = 0.00;
+
+uniform float cShadowRolloff <
+    ui_type = "slider";
+    ui_min = 0.00;
+    ui_max = 1.00;
+    ui_step = 0.05;
+    ui_label = "Shadow Rolloff";
+    ui_tooltip = "Reduces the effect in shadows.";
 > = 0.00;
 
 #define SD_IS_HDR (BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4)
@@ -418,10 +418,10 @@ float4 PS_SD_Clarity(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV
     float detail2 = detail * detail;
     detail *= detail2 * rcp(detail2 + 1.6e-5);
 
-    float sr = SanitizeFinite(cShadowRolloff, 0.0, 1.0);
     float hr = SanitizeFinite(cHighlightRolloff, 0.0, 1.0);
-    float wTone = (1.0 - sr * (1.0 - smoothstep(0.0, 0.55, u)))
-                * (1.0 - hr * smoothstep(0.45, 1.0, u));
+    float sr = SanitizeFinite(cShadowRolloff, 0.0, 1.0);
+    float wTone = (1.0 - hr * smoothstep(0.45, 1.0, u))
+                * (1.0 - sr * (1.0 - smoothstep(0.0, 0.55, u)));
 
     // Smooth C1 HDR taper above reference white preserves bright cloud detail without distorting specular peaks
     float hdrEx = max(keyLin - 1.0, 0.0);

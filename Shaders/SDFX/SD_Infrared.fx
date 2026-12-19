@@ -37,22 +37,11 @@ uniform float cColorShift <
     ui_tooltip = "Shifts warm hues across gold, coral, pink and scarlet in color filters.\nAdds subtle warm or cool split toning in B&W filters.";
 > = 0.00;
 
-uniform float cPreserveLuma <
-    ui_type = "slider";
-    ui_min = 0.00;
-    ui_max = 1.00;
-    ui_step = 0.05;
-    ui_label = "Preserve Luma";
-    ui_tooltip = "0 lets brightness shift with the filter.\n1 restores darkened tones while keeping infrared foliage bright.";
-> = 0.00;
-
 uniform float cFoliageBoost <
     ui_type = "slider";
     ui_min = 0.00;
     ui_max = 1.00;
     ui_step = 0.05;
-    ui_category = "Advanced";
-    ui_category_closed = true;
     ui_label = "Foliage Boost";
     ui_tooltip = "Brightens green tones to approximate infrared foliage reflectance.\nCtrl+Click to enter values greater than 1.";
 > = 0.70;
@@ -62,11 +51,20 @@ uniform float cDarkenBlues <
     ui_min = 0.00;
     ui_max = 1.00;
     ui_step = 0.05;
+    ui_label = "Darken Blues";
+    ui_tooltip = "Darkens blue and cyan tones, especially clear skies and water.\nCtrl+Click to enter values greater than 1.";
+> = 0.65;
+
+uniform float cPreserveLuma <
+    ui_type = "slider";
+    ui_min = 0.00;
+    ui_max = 1.00;
+    ui_step = 0.05;
     ui_category = "Advanced";
     ui_category_closed = true;
-    ui_label = "Darken Blues";
-    ui_tooltip = "Darkens blue and cyan tones, especially clear skies and dark water.\nCtrl+Click to enter values greater than 1.";
-> = 0.65;
+    ui_label = "Preserve Luma";
+    ui_tooltip = "0 lets brightness shift with the filter.\n1 restores darkened tones while keeping infrared foliage bright.";
+> = 0.00;
 
 uniform float cSkinGlow <
     ui_type = "slider";
@@ -83,7 +81,7 @@ uniform bool cDepthAssist <
     ui_category = "Advanced";
     ui_category_closed = true;
     ui_label = "Depth Assist";
-    ui_tooltip = "Uses the depth buffer to focus blue darkening on distant skies and cut far haze.\nRequires the Generic Depth add-on. Use DisplayDepth.fx to verify depth alignment.";
+    ui_tooltip = "Uses the depth buffer to ramp blue darkening from foreground to far skies and cut distant haze.\nRequires the Generic Depth add-on. Use DisplayDepth.fx to verify depth alignment.";
 > = false;
 
 #define SD_IS_HDR (BUFFER_COLOR_SPACE == 2 || BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4)
@@ -332,20 +330,20 @@ float3 OklabToLinearSmooth(float3 lab, float3 origRgb)
     float C = sqrt(dot(lab.yz, lab.yz));
     if (L > 1e-7 && C > 1e-7)
     {
-        float invC = rcp(C);
+        float invC = rcp(max(C, 1e-7));
         float cosH = lab.y * invC;
         float sinH = lab.z * invC;
         float3 kVec = float3(0.3963377922, -0.1055613423, -0.0894841821) * cosH
                     + float3(0.2158037581, -0.0638541748, -1.2914855379) * sinH;
         float uKs = -kVec.z - (2.0 / 3.0);
         float sLmsMax = rcp((2.0 / 3.0) + 0.5 * (uKs + sqrt(uKs * uKs + 0.02)));
-        float sSafe = C2Knee(C * rcp(L), 0.84 * sLmsMax, 0.155 * sLmsMax);
+        float sSafe = C2Knee(C * rcp(max(L, 1e-7)), 0.84 * sLmsMax, 0.155 * sLmsMax);
         float3 rgb = LmsCbrtToLinear(L + (L * sSafe) * kVec);
 
         float yOut = max(WorkLuma(rgb), L * L * L * 0.15);
         float rOut = max(1.0 - Min3(rgb) * rcp(max(yOut, 1e-30)), 0.0);
         if (rOut > 0.84)
-            rgb = max(yOut + (rgb - yOut) * (C2Knee(rOut, 0.84, 0.155) * rcp(rOut)), 0.0);
+            rgb = max(yOut + (rgb - yOut) * (C2Knee(rOut, 0.84, 0.155) * rcp(max(rOut, 0.84))), 0.0);
         res = max(rgb, 0.0);
     }
     return res;
@@ -454,9 +452,9 @@ float3 ApplyPreserveLuma(float3 posIn, float3 outRgb, float pLuma)
     float yCur = WorkLuma(rgb);
     if (ceilRef > yCur + 1e-6)
     {
-        float rHi = max(maxRgb - yCur, 0.0) * rcp(ceilRef - yCur);
+        float rHi = max(maxRgb - yCur, 0.0) * rcp(max(ceilRef - yCur, 1e-6));
         if (rHi > 0.84)
-            rgb = max(yCur + (rgb - yCur) * (C2Knee(rHi, 0.84, 0.155) * rcp(rHi)), 0.0);
+            rgb = max(yCur + (rgb - yCur) * (C2Knee(rHi, 0.84, 0.155) * rcp(max(rHi, 0.84))), 0.0);
     }
     return rgb;
 }
@@ -578,15 +576,16 @@ float4 PS_SD_Infrared(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : S
     float skyScale = (filterIdx == 0 || filterIdx >= 5) ? 0.42 : ((filterIdx == 1) ? 0.62 : ((filterIdx <= 3) ? 0.85 : 1.00));
 
     float3 posWork = posIn;
-    float mSky = 0.0;
+    float mFar = 0.0;
 #if !__RESHADE_PERFORMANCE_MODE__
     [branch]
 #endif
     if (cDepthAssist)
     {
         float z = FetchLinearizedDepth(texcoord);
-        mSky = smoothstep(0.975, 0.995, z);
-        float mDist = smoothstep(0.06, 0.70, z) * (1.0 - mSky);
+        // Smooth near-to-far ramp protects foreground blues while keeping finite-depth sky domes at full darkening
+        mFar = smoothstep(0.20, 0.65, z);
+        float mDist = smoothstep(0.06, 0.70, z) * (1.0 - smoothstep(0.975, 0.995, z));
         [branch]
         if (mDist > 0.0)
         {
@@ -597,13 +596,13 @@ float4 PS_SD_Infrared(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : S
             float hazeGain = mDist * hiKeep * (0.35 + 0.65 * min(skyAmt, 1.5));
 
             // Rayleigh airlight removal strips distant cool veil before cues and color filters
-            float3 ex3 = float3(posWork.b - posWork.r, posWork.g - posWork.r, posWork.b - 0.85 * posWork.g);
-            ex3 = 0.5 * (ex3 + sqrt(ex3 * ex3 + 1e-6));
+            float3 ex3 = max(float3(posWork.b - posWork.r, posWork.g - posWork.r, posWork.b - 0.85 * posWork.g), 0.0);
+            ex3 = (ex3 * ex3) * rsqrt(ex3 * ex3 + 1.6e-5);
             float blueDom = ex3.z * rcp(ex3.x + 0.02);
             float rayMask = hazeGain * (blueDom * rcp(blueDom + 0.25));
             posWork.gb = max(posWork.gb - rayMask * float2(0.20 * ex3.y, 0.52 * ex3.x), 0.0);
 
-            // Color-neutral Mie veil contrast cut deepens washed-out distant mist without crushing black
+            // Color-neutral Mie veil contrast cut deepens washed-out distant mist without crushing pure black
             float mieMask = hazeGain * rcp(1.0 + 6.0 * rc2_0);
             posWork *= (1.0 - 0.36 * mieMask);
         }
@@ -622,8 +621,8 @@ float4 PS_SD_Infrared(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : S
         wSkin = wLitW * (rc2 * rcp(rc2 + 0.006)) * exp(10.0 * (cSkn - 1.0) - 16.0 * hiChroma * hiChroma);
     }
 
-    float wRayEff = cDepthAssist ? (wBlue * lerp(0.25, 1.0, mSky)) : wBlue;
-    float wWatEff = cDepthAssist ? (wWat * lerp(0.45, 1.0, mSky)) : wWat;
+    float wRayEff = cDepthAssist ? (wBlue * lerp(0.25, 1.0, mFar)) : wBlue;
+    float wWatEff = cDepthAssist ? (wWat * lerp(0.45, 1.0, mFar)) : wWat;
 
     // Gated local pass preserves leaf micro-contrast, softens skin and prevents dark AA edge halos
     float detailMul = 1.0;
@@ -836,7 +835,7 @@ float4 PS_SD_Infrared(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : S
     float peakKnee = ceilSdr - peakSpan;
     float finalMax = Max3(finalPos);
     if (finalMax > peakKnee)
-        finalPos *= C2Knee(finalMax, peakKnee, peakSpan) * rcp(finalMax);
+        finalPos *= C2Knee(finalMax, peakKnee, peakSpan) * rcp(max(finalMax, 1e-30));
 #endif
     float outY = WorkLuma(finalPos);
     float negGain = min((outY + 1e-6) * rcp(Y + 1e-6), 4.0);

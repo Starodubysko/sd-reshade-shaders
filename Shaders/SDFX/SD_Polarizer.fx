@@ -12,6 +12,24 @@ uniform float cAmount <
     ui_tooltip = "Sets polarization strength.\nCtrl+Click to enter values greater than 1.";
 > = 0.50;
 
+uniform float cWarmProtect <
+    ui_type = "slider";
+    ui_min = 0.00;
+    ui_max = 1.00;
+    ui_step = 0.05;
+    ui_label = "Warm Protect";
+    ui_tooltip = "Protects red, orange and warm surfaces from polarization.";
+> = 0.70;
+
+uniform float cHighlightRolloff <
+    ui_type = "slider";
+    ui_min = 0.00;
+    ui_max = 1.00;
+    ui_step = 0.05;
+    ui_label = "Highlight Rolloff";
+    ui_tooltip = "Reduces the effect on bright peaks and HDR highlights.";
+> = 0.00;
+
 uniform float cShadowRolloff <
     ui_type = "slider";
     ui_min = 0.00;
@@ -153,7 +171,7 @@ float3 ScaleWideGamutNeg(float3 posIn, float3 outPos, float3 neg)
 #endif
 
 // HDR passes BT.709 linear in and out while SDR stays in signal space
-float3 ApplyPolarizerCore(float3 inputCol, float amt, float sr, out bool changed)
+float3 ApplyPolarizerCore(float3 inputCol, float amt, float warmProt, float hr, float sr, out bool changed)
 {
     changed = false;
     float3 result = inputCol;
@@ -168,32 +186,40 @@ float3 ApplyPolarizerCore(float3 inputCol, float amt, float sr, out bool changed
 
     if (chroma > 1e-5 * cMax && cMin > 1e-7 && cMax > 0.25 * sr)
     {
-        changed = true;
-        float rcpMax = rcp(cMax);
-        float rcpChroma = rcp(chroma);
+        float rcpMax = rcp(max(cMax, 1e-7));
+        float rcpChroma = rcp(max(chroma, 1e-12));
         float sat = chroma * rcpMax;
         float veil = cMin * rcpMax;
 
-        // Attenuate red-dominant hues by 70% to protect skin and warm lighting
+        // Attenuate red-dominant hues by cWarmProtect to protect warm surfaces and lighting
         float rw = saturate((work.r - 0.5 * (work.g + work.b)) * rcpChroma);
-        float wSpec = 1.0 + rw * rw * (1.40 * rw - 2.10);
+        float wSpec = 1.0 - warmProt * (rw * rw * (3.0 - 2.0 * rw));
 
         float s2 = sat * sat;
         // Cubic-rational saturation gate (0.42^2) keeps near-neutrals clean without amplifying 8-bit pastel banding
         float shadowW = smoothstep(0.25 * sr, 0.30 + 0.45 * sr, cMax);
-        float gate = (s2 * sat * rcp(s2 + 0.1764)) * veil * wSpec * shadowW;
-
-        float2 x = float2(3.10, 5.12) * (amt * gate);
-        float2 d = x * rcp(1.0 + x);
-
-        // Weight channels from 0 at max to 1 at min so polarization removes white veil most from weaker channels
-        float3 invT = (cMax - work) * rcpChroma;
-        float3 outWork = work - cMin * (d.x + (d.y - d.x) * invT);
 #if SD_IS_HDR
-        result = SrgbToLinear(outWork);
+        float hlW = 1.0 - hr * smoothstep(0.60, 1.25, cMax);
 #else
-        result = outWork;
+        float hlW = 1.0 - hr * smoothstep(0.50, 1.00, cMax);
 #endif
+        float gate = (s2 * sat * rcp(s2 + 0.1764)) * veil * wSpec * shadowW * hlW;
+
+        if (gate > 0.0)
+        {
+            changed = true;
+            float2 x = float2(3.10, 5.12) * (amt * gate);
+            float2 d = x * rcp(1.0 + x);
+
+            // Weight channels from 0 at max to 1 at min so polarization removes white veil most from weaker channels
+            float3 invT = (cMax - work) * rcpChroma;
+            float3 outWork = work - cMin * (d.x + (d.y - d.x) * invT);
+#if SD_IS_HDR
+            result = min(SrgbToLinear(outWork), inputCol);
+#else
+            result = outWork;
+#endif
+        }
     }
 
     return result;
@@ -279,7 +305,7 @@ float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cP
 
     // Clamp to neighbor residual and output spans plus physical gain floor so rank-1 edges cannot overshoot
     outP = clamp(outP, minOut - iEval, maxOut - iEval);
-    outP = clamp(outP, minP, min(maxP, 0.0));
+    outP = clamp(outP, min(minP, 0.0), min(maxP, 0.0));
     outP = (iEval >= 0.0) ? max(outP, -maxDrop * iEval) : outP;
 
     isZero = Min3(minP) >= -1e-6;
@@ -324,6 +350,8 @@ void PS_SD_Polarizer_Prepass(float4 vpos : SV_Position, float2 texcoord : TEXCOO
     out float4 outWork : SV_Target0, out float4 outLin : SV_Target1)
 {
     float amt = SanitizeFinite(cAmount, 0.0, 65504.0);
+    float warmProt = SanitizeFinite(cWarmProtect, 0.0, 1.0);
+    float hr = SanitizeFinite(cHighlightRolloff, 0.0, 1.0);
     float sr = SanitizeFinite(cShadowRolloff, 0.0, 1.0);
     float2 rcpSize = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
     float resScale = max((float)(BUFFER_HEIGHT) * (1.0 / 1080.0), 1.0);
@@ -344,9 +372,9 @@ void PS_SD_Polarizer_Prepass(float4 vpos : SV_Position, float2 texcoord : TEXCOO
 #endif
     bool dummy;
 #if SD_IS_HDR
-    float3 d0 = ApplyPolarizerCore(lin, amt, sr, dummy) - lin;
+    float3 d0 = ApplyPolarizerCore(lin, amt, warmProt, hr, sr, dummy) - lin;
 #else
-    float3 d0 = ToEdgeLin(ApplyPolarizerCore(safeSrc, amt, sr, dummy)) - lin;
+    float3 d0 = ToEdgeLin(ApplyPolarizerCore(safeSrc, amt, warmProt, hr, sr, dummy)) - lin;
 #endif
 
     // Two-stride flatness prior gives weight 1 on color plateaus and near 0 on blur transition slopes
@@ -405,15 +433,17 @@ float4 PS_SD_Polarizer(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : 
         return src;
 
     float3 safeSrc = SanitizeFinite(src.rgb, -65504.0, 65504.0);
+    float warmProt = SanitizeFinite(cWarmProtect, 0.0, 1.0);
+    float hr = SanitizeFinite(cHighlightRolloff, 0.0, 1.0);
     float sr = SanitizeFinite(cShadowRolloff, 0.0, 1.0);
 
     float3 lin = ToEdgeLin(safeSrc);
     bool ptChanged;
 #if SD_IS_HDR
-    float3 oPtLin = ApplyPolarizerCore(lin, amt, sr, ptChanged);
+    float3 oPtLin = ApplyPolarizerCore(lin, amt, warmProt, hr, sr, ptChanged);
     float3 d0 = oPtLin - lin;
 #else
-    float3 outPt = ApplyPolarizerCore(safeSrc, amt, sr, ptChanged);
+    float3 outPt = ApplyPolarizerCore(safeSrc, amt, warmProt, hr, sr, ptChanged);
     float3 d0 = ToEdgeLin(outPt) - lin;
 #endif
 
@@ -443,7 +473,10 @@ float4 PS_SD_Polarizer(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : 
     }
 
 #if SD_IS_HDR
-    return float4(ptChanged ? FromLinear709(oPtLin) : safeSrc, src.a);
+    [branch]
+    if (!ptChanged)
+        return float4(safeSrc, src.a);
+    return float4(FromLinear709(oPtLin), src.a);
 #else
     return float4(outPt, src.a);
 #endif

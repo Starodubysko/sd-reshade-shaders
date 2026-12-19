@@ -7,7 +7,7 @@ uniform int cTechnique <
     ui_type = "combo";
     ui_items = "Subtle\0Balanced\0Intense\0Color\0";
     ui_label = "Technique";
-    ui_tooltip = "Subtle protects amber and skin tones, mutes green and cyan hues and gently deepens shadows.\nBalanced deepens shadows and lower midtones with uniform desaturation and color darkening.\nIntense combines deep shadows, lifted upper midtones and strong desaturation.\nColor skips neutral contrast and applies only desaturation, color darkening and Tone.";
+    ui_tooltip = "Subtle protects amber and skin tones, mutes green and cyan hues and gently deepens shadows.\nBalanced deepens shadows and lower midtones with uniform desaturation and color darkening.\nIntense combines deep shadows, lifted upper midtones and strong desaturation.\nColor skips neutral contrast and applies protected desaturation, color darkening and Tone.";
 > = 0;
 
 uniform float cAmount <
@@ -364,7 +364,7 @@ float4 PS_SD_BleachBypass(float4 vpos : SV_Position, float2 texcoord : TEXCOORD)
         float darken;
 
         [branch]
-        if (tech == 0) // Subtle: opponent-chroma lobes protecting amber and skin tones while muting green and cyan
+        if (tech == 0 || tech == 3) // Subtle and Color: opponent-chroma lobes protecting amber and skin tones while muting green and cyan
         {
             float chW = chroma7 * chroma7 * rcp(chroma7 * chroma7 + 1e-8 * c7Max * c7Max + 1e-12);
             float xc = (c709.r - c709.g) * 0.70710678;
@@ -386,7 +386,7 @@ float4 PS_SD_BleachBypass(float4 vpos : SV_Position, float2 texcoord : TEXCOORD)
             desat = SoftCap86(0.86 * effAmt * (1.0 - 0.14 * smoothstep(0.78, 1.0, sLuma)));
             darken = 1.0 - 0.30 * effAmt * sat * (1.0 - 0.40 * smoothstep(0.55, 1.0, sLuma));
         }
-        else // Balanced (1) and Color (3) share uniform desaturation and highlight-protected darkening
+        else // Balanced: uniform desaturation and highlight-protected darkening
         {
             desat = saturate(0.68 * effAmt * (1.0 - 0.22 * smoothstep(0.65, 1.0, sLuma)));
             darken = 1.0 - 0.20 * effAmt * sat * (1.0 - 0.55 * smoothstep(0.45, 1.0, sLuma));
