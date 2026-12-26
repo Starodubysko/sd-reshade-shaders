@@ -140,8 +140,9 @@ texture SD_Dehaze_TexAir1 < pooled = true; > { Width = 1; Height = 1; Format = R
 texture SD_Dehaze_TexDark64 < pooled = true; > { Width = 64; Height = 64; Format = RG16F; };
 texture SD_Dehaze_TexDark8 < pooled = true; > { Width = 8; Height = 8; Format = RG16F; };
 texture SD_Dehaze_TexDark1 < pooled = true; > { Width = 1; Height = 1; Format = RG16F; };
-texture SD_Dehaze_TexWorkA < pooled = true; > { Width = SD_DEHAZE_WORK_W; Height = SD_DEHAZE_WORK_H; Format = RGBA16F; };
-texture SD_Dehaze_TexWorkB < pooled = true; > { Width = SD_DEHAZE_WORK_W; Height = SD_DEHAZE_WORK_H; Format = RGBA16F; };
+// FP32 retains the small variance and covariance used by the macro contrast gate
+texture SD_Dehaze_TexWorkA < pooled = true; > { Width = SD_DEHAZE_WORK_W; Height = SD_DEHAZE_WORK_H; Format = RGBA32F; };
+texture SD_Dehaze_TexWorkB < pooled = true; > { Width = SD_DEHAZE_WORK_W; Height = SD_DEHAZE_WORK_H; Format = RGBA32F; };
 
 texture SD_Dehaze_TexStateA { Width = 4; Height = 1; Format = RGBA32F; };
 texture SD_Dehaze_TexStateB { Width = 4; Height = 1; Format = RGBA32F; };
@@ -710,7 +711,7 @@ float4 PS_SD_Dehaze_DarkMinV(float4 vpos : SV_Position, float2 texcoord : TEXCOO
         tCoarse = lerp(tRaw, 1.0, center.z);
     }
 
-    // Center guide at 0.65 so squared moments keep full FP16 precision across mid-to-bright hazy terrain
+    // Center the guide before computing the second moments
     float gc = center.x - 0.65;
     return float4(gc, tCoarse, gc * gc, gc * tCoarse);
 }

@@ -296,11 +296,21 @@ float RelLap(float dc, float d0, float d1)
 
 float3 FetchWorkRgb(int2 pos)
 {
+#if SD_SFUMATO_SCALE == 4
+    // A bilinear sample at the block center covers all four native pixels
+    float2 uv = (float2(pos) + 1.0) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
+#if SD_SFUMATO_USE_PREPASS
+    return tex2Dlod(sSD_Sfumato_A, float4(uv, 0.0, 0.0)).rgb;
+#else
+    return tex2Dlod(ReShade::BackBuffer, float4(uv, 0.0, 0.0)).rgb;
+#endif
+#else
     int2 p = clamp(pos, int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
 #if SD_SFUMATO_USE_PREPASS
     return tex2Dfetch(sSD_Sfumato_A, p).rgb;
 #else
     return tex2Dfetch(ReShade::BackBuffer, p).rgb;
+#endif
 #endif
 }
 
@@ -351,10 +361,9 @@ void VS_SD_Sfumato_RT(in uint id : SV_VertexID, out float4 position : SV_Positio
     position = (cAmount > 0.0) ? position : float4(2.0, 2.0, 0.0, 1.0);
 }
 
-// Twenty unique native depth fetches evaluate 1-step and 2-step stride Laplacians across the 2x2 block
-float4 PS_SD_Sfumato_DepthRaw(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
+// Keep depth point-sampled so thin silhouettes survive the wider analysis grid
+float2 DepthLaplacians(int2 base)
 {
-    int2 base = int2(vpos.xy) * SD_SFUMATO_SCALE;
     float2 uv00 = (float2(base) + 0.5) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
     float2 tc00, dx, dy;
     MapDepthCoords(uv00, tc00, dx, dy);
@@ -398,7 +407,21 @@ float4 PS_SD_Sfumato_DepthRaw(float4 vpos : SV_Position, float2 texcoord : TEXCO
     lap2 = max(lap2, max(max(RelLap(d01, dm2_1, d21), RelLap(d01, d0_m1, d03)),
                          max(RelLap(d11, dm1_1, d31), RelLap(d11, d1_m1, d13))));
 
-    return float4(lap1, lap2, 0.0, 0.0);
+    return float2(lap1, lap2);
+}
+
+float4 PS_SD_Sfumato_DepthRaw(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
+{
+    int2 base = int2(vpos.xy) * SD_SFUMATO_SCALE;
+#if SD_SFUMATO_SCALE == 4
+    float2 m = 0.0;
+    [loop]
+    for (int i = 0; i < 4; ++i)
+        m = max(m, DepthLaplacians(base + int2(i & 1, i >> 1)));
+#else
+    float2 m = DepthLaplacians(base);
+#endif
+    return float4(m, 0.0, 0.0);
 }
 
 float4 PS_SD_Sfumato_DepthDilateH(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target

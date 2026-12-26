@@ -354,7 +354,8 @@ float4 PS_SD_Orton(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_T
     // Smooth positive-sum gain avoids channel-crossing jumps while keeping BT.2020 primaries in gamut
     float3 outPosLin = SrgbToLinear(max(v, 0.0) * lerp(float3(1.0, 1.0, 1.0), gain, effAmt));
     float3 posLin = max(vLin, 0.0);
-    float linGain = (outPosLin.r + outPosLin.g + outPosLin.b) * rcp(max(posLin.r + posLin.g + posLin.b, 1e-30));
+    float posSum = posLin.r + posLin.g + posLin.b;
+    float linGain = (posSum > 1e-30) ? (outPosLin.r + outPosLin.g + outPosLin.b) * rcp(max(posSum, 1e-30)) : 1.0;
     return float4(FromLinearWork(outPosLin + min(vLin, 0.0) * linGain), src.a);
 #else
     return float4(v * lerp(float3(1.0, 1.0, 1.0), gain, effAmt), src.a);

@@ -678,34 +678,21 @@ float4 PS_SD_Infrared(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : S
                 break;
             float stepMul = (pair >= 2) ? 2.0 : 1.0;
             float2 off = ((pair & 1) == 0) ? float2(stepMul * px.x, 0.0) : float2(0.0, stepMul * px.y);
-            bool pairActive;
-            {
-                float3 rA = tex2Dlod(ReShade::BackBuffer, float4(texcoord + off, 0.0, 0.0)).rgb;
-                float3 rB = tex2Dlod(ReShade::BackBuffer, float4(texcoord - off, 0.0, 0.0)).rgb;
-                float3 dr = rB - rA;
+            float3 rA = tex2Dlod(ReShade::BackBuffer, float4(texcoord + off, 0.0, 0.0)).rgb;
+            float3 rB = tex2Dlod(ReShade::BackBuffer, float4(texcoord - off, 0.0, 0.0)).rgb;
+            float3 dr = rB - rA;
 #if BUFFER_COLOR_SPACE == 2
-                bool pairHasGreen = (wFol > 0.04) || (rA.g > 0.70 * max(rA.r, rA.b)) || (rB.g > 0.70 * max(rB.r, rB.b));
-                pairActive = pairHasGreen && (dot(dr, dr) > 1e-9);
+            bool pairHasGreen = (wFol > 0.04) || (rA.g > 0.70 * max(rA.r, rA.b)) || (rB.g > 0.70 * max(rB.r, rB.b));
+            bool pairActive = pairHasGreen && (dot(dr, dr) > 1e-9);
 #else
-                bool pairHasGreen = (wFol > 0.04) || (rA.g > 0.85 * max(rA.r, rA.b)) || (rB.g > 0.85 * max(rB.r, rB.b));
-                pairActive = pairHasGreen && (dot(dr, dr) > 1e-7);
+            bool pairHasGreen = (wFol > 0.04) || (rA.g > 0.85 * max(rA.r, rA.b)) || (rB.g > 0.85 * max(rB.r, rB.b));
+            bool pairActive = pairHasGreen && (dot(dr, dr) > 1e-7);
 #endif
-            }
             if (pairActive)
             {
                 anyEdge = true;
-                float3 sA = float3(0.0, 0.0, 0.0);
-                float3 sB = float3(0.0, 0.0, 0.0);
-                [loop]
-                for (int side = 0; side < 2; ++side)
-                {
-                    float2 sOff = (side == 0) ? off : -off;
-                    float3 sSide = sqrt(max(ToLinearWork(SanitizeFinite(tex2Dlod(ReShade::BackBuffer, float4(texcoord + sOff, 0.0, 0.0)).rgb, -65504.0, 65504.0)), 0.0));
-                    if (side == 0)
-                        sA = sSide;
-                    else
-                        sB = sSide;
-                }
+                float3 sA = sqrt(max(ToLinearWork(SanitizeFinite(rA, -65504.0, 65504.0)), 0.0));
+                float3 sB = sqrt(max(ToLinearWork(SanitizeFinite(rB, -65504.0, 65504.0)), 0.0));
                 bestSqN = max(bestSqN, EvalEdgePairSqN(sqrt(posIn), sqN, sA, sB, woodAmt, skyAmt, skyScale));
             }
         }

@@ -226,7 +226,7 @@ float3 ApplyPolarizerCore(float3 inputCol, float amt, float warmProt, float hr, 
 }
 
 // Isotropic 13-tap RGB guided filter (two-pass algebraic form bounds live registers)
-float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cPW, float2 radUv, out float hullW, out bool isZero)
+float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cPW, float2 radUv, bool fullRes, out float hullW, out bool isZero)
 {
     static const float3 cRing[12] = {
         float3( 0.4500000,  0.0000000, 0.8), float3( 0.0000000,  0.4500000, 0.8),
@@ -279,36 +279,41 @@ float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cP
     float span = Max3(maxNbrI - minNbrI);
     float inMargin = Max3(min(iEval - minNbrI, maxNbrI - iEval));
     hullW = wBox * smoothstep(0.001, 0.012, inMargin * rcp(max(span, 1e-4)));
-
-    float3 outAcc = 0.0;
-    float3 minP = cPW.rgb, maxP = cPW.rgb;
-    float3 minOut = cI + cPW.rgb, maxOut = cI + cPW.rgb;
-    float3 maxDrop = (cI > 1e-4) ? saturate(-cPW.rgb * rcp(max(cI, 1e-4))) : float3(0.0, 0.0, 0.0);
-
-    [loop]
-    for (int j = 0; j < 12; ++j)
+    float3 outP = cPW.rgb;
+    isZero = false;
+    [branch]
+    if (!fullRes || hullW > 0.0)
     {
-        float2 suv = uv + cRing[j].xy * radUv;
-        float3 Ik = tex2Dlod(sSD_Polarizer_I, float4(suv, 0.0, 0.0)).rgb;
-        float4 pw = tex2Dlod(sWork, float4(suv, 0.0, 0.0));
-        float3 Pk = pw.rgb;
-        outAcc += (cRing[j].z * pw.a * (1.0 + dot(Ik - absMI, k))) * (Pk - cPW.rgb);
-        float3 ok = Ik + Pk;
-        minOut = min(minOut, ok);
-        maxOut = max(maxOut, ok);
-        minP = min(minP, Pk);
-        maxP = max(maxP, Pk);
-        maxDrop = max(maxDrop, (Ik > 1e-4) ? saturate(-Pk * rcp(max(Ik, 1e-4))) : float3(0.0, 0.0, 0.0));
+        float3 outAcc = 0.0;
+        float3 minP = cPW.rgb, maxP = cPW.rgb;
+        float3 minOut = cI + cPW.rgb, maxOut = cI + cPW.rgb;
+        float3 maxDrop = (cI > 1e-4) ? saturate(-cPW.rgb * rcp(max(cI, 1e-4))) : float3(0.0, 0.0, 0.0);
+
+        [loop]
+        for (int j = 0; j < 12; ++j)
+        {
+            float2 suv = uv + cRing[j].xy * radUv;
+            float3 Ik = tex2Dlod(sSD_Polarizer_I, float4(suv, 0.0, 0.0)).rgb;
+            float4 pw = tex2Dlod(sWork, float4(suv, 0.0, 0.0));
+            float3 Pk = pw.rgb;
+            outAcc += (cRing[j].z * pw.a * (1.0 + dot(Ik - absMI, k))) * (Pk - cPW.rgb);
+            float3 ok = Ik + Pk;
+            minOut = min(minOut, ok);
+            maxOut = max(maxOut, ok);
+            minP = min(minP, Pk);
+            maxP = max(maxP, Pk);
+            maxDrop = max(maxDrop, (Ik > 1e-4) ? saturate(-Pk * rcp(max(Ik, 1e-4))) : float3(0.0, 0.0, 0.0));
+        }
+
+        outP = cPW.rgb + outAcc * invW;
+
+        // Clamp to neighbor residual and output spans plus physical gain floor so rank-1 edges cannot overshoot
+        outP = clamp(outP, minOut - iEval, maxOut - iEval);
+        outP = clamp(outP, min(minP, 0.0), min(maxP, 0.0));
+        outP = (iEval >= 0.0) ? max(outP, -maxDrop * iEval) : outP;
+
+        isZero = Min3(minP) >= -1e-6;
     }
-
-    float3 outP = cPW.rgb + outAcc * invW;
-
-    // Clamp to neighbor residual and output spans plus physical gain floor so rank-1 edges cannot overshoot
-    outP = clamp(outP, minOut - iEval, maxOut - iEval);
-    outP = clamp(outP, min(minP, 0.0), min(maxP, 0.0));
-    outP = (iEval >= 0.0) ? max(outP, -maxDrop * iEval) : outP;
-
-    isZero = Min3(minP) >= -1e-6;
     return outP;
 }
 
@@ -326,7 +331,7 @@ float4 RefineWgfPass(sampler sWork, float2 uv, float radBase, bool markZero)
 
         float hullW;
         bool isZero;
-        float3 dGf = EvalLocalWgf(sWork, uv, cI, cI, prev, radUv, hullW, isZero);
+        float3 dGf = EvalLocalWgf(sWork, uv, cI, cI, prev, radUv, false, hullW, isZero);
         float3 dNew = lerp(prev.rgb, dGf, hullW * (1.0 - smoothstep(0.90, 0.98, prev.a)));
 
         // Multiplicative IRLS down-weights pixels whose residual shifted so wider passes lock onto pure endpoints
@@ -457,7 +462,7 @@ float4 PS_SD_Polarizer(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : 
         float2 radUv = (4.0 * resScale) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
         float hullW;
         bool zeroUnused;
-        float3 dFin = EvalLocalWgf(sSD_Polarizer_B, texcoord, lin, cI, ref, radUv, hullW, zeroUnused);
+        float3 dFin = EvalLocalWgf(sSD_Polarizer_B, texcoord, lin, cI, ref, radUv, true, hullW, zeroUnused);
         float3 dDelta = (dFin - d0) * hullW;
         if (Max3(abs(dDelta)) > 1e-7)
         {

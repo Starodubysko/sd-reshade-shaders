@@ -99,7 +99,7 @@ float Min3(float3 c) { return min(c.r, min(c.g, c.b)); }
 float SafePow(float x, float e) { return x > 0.0 ? pow(max(x, 1e-30), e) : 0.0; }
 float3 SafePow(float3 x, float e) { return x > 0.0 ? pow(max(x, 1e-30), e) : float3(0.0, 0.0, 0.0); }
 
-#if BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4
+#if SD_IS_HDR
 // Per-channel saturation math uses BT.709 primaries to match SDR
 float3 Bt709ToBt2020(float3 c)
 {
@@ -107,7 +107,9 @@ float3 Bt709ToBt2020(float3 c)
                   dot(c, float3(0.0690973, 0.9195404, 0.0113623)),
                   dot(c, float3(0.0163914, 0.0880133, 0.8955953)));
 }
+#endif
 
+#if BUFFER_COLOR_SPACE == 3 || BUFFER_COLOR_SPACE == 4
 float3 Bt2020ToBt709(float3 c)
 {
     return float3(dot(c, float3( 1.6604910, -0.5876411, -0.0728499)),
@@ -221,14 +223,20 @@ float3 LimitHeadroom(float3 linCand, float3 linBase, float3 linIn)
 }
 
 #if SD_IS_HDR
-// Shrink negative BT.709 excursions at least as fast as the most attenuated positive channel to stay inside BT.2020
+// Limit negative energy in BT.2020 so a BT.709 channel crossing zero cannot switch the limiting gain
 float3 ScaleWideGamutNeg(float3 posIn, float3 outPos, float3 neg)
 {
     float posSum = posIn.r + posIn.g + posIn.b;
-    float3 posRatio = (posIn > 1e-12) ? (outPos * rcp(max(posIn, 1e-12))) : float3(1e30, 1e30, 1e30);
-    float sumRatio = (posSum > 1e-12) ? ((outPos.r + outPos.g + outPos.b) * rcp(max(posSum, 1e-12))) : 1.0;
-    float negScale = min(Min3(posRatio), sumRatio);
-    return outPos + neg * negScale;
+    float gain = 1.0;
+    [branch]
+    if (posSum > 1e-12 && dot(neg, float3(1.0, 1.0, 1.0)) < 0.0)
+    {
+        float sumRatio = (outPos.r + outPos.g + outPos.b) * rcp(max(posSum, 1e-12));
+        float3 needed = min(Bt709ToBt2020(-neg), Bt709ToBt2020(posIn));
+        float3 available = Bt709ToBt2020(outPos);
+        gain = min(sumRatio, Min3(available * rcp(max(needed, 1e-30))));
+    }
+    return outPos + neg * gain;
 }
 #endif
 
@@ -433,7 +441,7 @@ float3 ApplySubSatCore(float3 inputCol, float rawAmt, float sep, float pLuma, fl
 }
 
 // Isotropic 13-tap RGB guided filter (two-pass algebraic form bounds live registers)
-float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cPW, float2 radUv, out float hullW, out bool isZero)
+float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cPW, float2 radUv, bool fullRes, out float hullW, out bool isZero)
 {
     static const float3 cRing[12] = {
         float3( 0.4500000,  0.0000000, 0.8), float3( 0.0000000,  0.4500000, 0.8),
@@ -486,36 +494,41 @@ float3 EvalLocalWgf(sampler sWork, float2 uv, float3 iEval, float3 cI, float4 cP
     float span = Max3(maxNbrI - minNbrI);
     float inMargin = Max3(min(iEval - minNbrI, maxNbrI - iEval));
     hullW = wBox * smoothstep(0.001, 0.012, inMargin * rcp(max(span, 1e-4)));
-
-    float3 outAcc = 0.0;
-    float3 minP = cPW.rgb, maxP = cPW.rgb;
-    float3 minOut = cI + cPW.rgb, maxOut = cI + cPW.rgb;
-    float3 maxDrop = (cI > 1e-4) ? saturate(-cPW.rgb * rcp(max(cI, 1e-4))) : float3(0.0, 0.0, 0.0);
-
-    [loop]
-    for (int j = 0; j < 12; ++j)
+    float3 outP = cPW.rgb;
+    isZero = false;
+    [branch]
+    if (!fullRes || hullW > 0.0)
     {
-        float2 suv = uv + cRing[j].xy * radUv;
-        float3 Ik = tex2Dlod(sSD_SubSat_I, float4(suv, 0.0, 0.0)).rgb;
-        float4 pw = tex2Dlod(sWork, float4(suv, 0.0, 0.0));
-        float3 Pk = pw.rgb;
-        outAcc += (cRing[j].z * pw.a * (1.0 + dot(Ik - absMI, k))) * (Pk - cPW.rgb);
-        float3 ok = Ik + Pk;
-        minOut = min(minOut, ok);
-        maxOut = max(maxOut, ok);
-        minP = min(minP, Pk);
-        maxP = max(maxP, Pk);
-        maxDrop = max(maxDrop, (Ik > 1e-4) ? saturate(-Pk * rcp(max(Ik, 1e-4))) : float3(0.0, 0.0, 0.0));
+        float3 outAcc = 0.0;
+        float3 minP = cPW.rgb, maxP = cPW.rgb;
+        float3 minOut = cI + cPW.rgb, maxOut = cI + cPW.rgb;
+        float3 maxDrop = (cI > 1e-4) ? saturate(-cPW.rgb * rcp(max(cI, 1e-4))) : float3(0.0, 0.0, 0.0);
+
+        [loop]
+        for (int j = 0; j < 12; ++j)
+        {
+            float2 suv = uv + cRing[j].xy * radUv;
+            float3 Ik = tex2Dlod(sSD_SubSat_I, float4(suv, 0.0, 0.0)).rgb;
+            float4 pw = tex2Dlod(sWork, float4(suv, 0.0, 0.0));
+            float3 Pk = pw.rgb;
+            outAcc += (cRing[j].z * pw.a * (1.0 + dot(Ik - absMI, k))) * (Pk - cPW.rgb);
+            float3 ok = Ik + Pk;
+            minOut = min(minOut, ok);
+            maxOut = max(maxOut, ok);
+            minP = min(minP, Pk);
+            maxP = max(maxP, Pk);
+            maxDrop = max(maxDrop, (Ik > 1e-4) ? saturate(-Pk * rcp(max(Ik, 1e-4))) : float3(0.0, 0.0, 0.0));
+        }
+
+        outP = cPW.rgb + outAcc * invW;
+
+        // Clamp to neighbor residual and output spans plus physical gain floor so rank-1 edges cannot overshoot
+        outP = clamp(outP, minP, maxP);
+        outP = clamp(outP, minOut - iEval, maxOut - iEval);
+        outP = (iEval >= 0.0) ? max(outP, -maxDrop * iEval) : outP;
+
+        isZero = Max3(max(abs(minP), abs(maxP))) <= 1e-6;
     }
-
-    float3 outP = cPW.rgb + outAcc * invW;
-
-    // Clamp to neighbor residual and output spans plus physical gain floor so rank-1 edges cannot overshoot
-    outP = clamp(outP, minP, maxP);
-    outP = clamp(outP, minOut - iEval, maxOut - iEval);
-    outP = (iEval >= 0.0) ? max(outP, -maxDrop * iEval) : outP;
-
-    isZero = Max3(max(abs(minP), abs(maxP))) <= 1e-6;
     return outP;
 }
 
@@ -533,7 +546,7 @@ float4 RefineWgfPass(sampler sWork, float2 uv, float radBase, bool markZero)
 
         float hullW;
         bool isZero;
-        float3 dGf = EvalLocalWgf(sWork, uv, cI, cI, prev, radUv, hullW, isZero);
+        float3 dGf = EvalLocalWgf(sWork, uv, cI, cI, prev, radUv, false, hullW, isZero);
         float3 dNew = lerp(prev.rgb, dGf, hullW * (1.0 - smoothstep(0.90, 0.98, prev.a)));
 
         // Multiplicative IRLS down-weights pixels whose residual shifted so wider passes lock onto pure endpoints
@@ -668,7 +681,7 @@ float4 PS_SD_SubSat(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_
         float2 radUv = (4.0 * resScale) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
         float hullW;
         bool zeroUnused;
-        float3 dFin = EvalLocalWgf(sSD_SubSat_B, texcoord, lin, cI, ref, radUv, hullW, zeroUnused);
+        float3 dFin = EvalLocalWgf(sSD_SubSat_B, texcoord, lin, cI, ref, radUv, true, hullW, zeroUnused);
         float3 dDelta = (dFin - d0) * hullW;
         if (Max3(abs(dDelta)) > 1e-7)
         {
@@ -678,9 +691,10 @@ float4 PS_SD_SubSat(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_
             {
                 float3 posLin = max(lin, 0.0);
                 float3 candPos = max(posLin + ((lin >= 0.0) ? dOut : float3(0.0, 0.0, 0.0)), 0.0);
-                dOut = ScaleWideGamutNeg(posLin, candPos, min(lin, 0.0)) - lin;
+                oPtLin = ScaleWideGamutNeg(posLin, candPos, min(lin, 0.0));
             }
-            oPtLin = lin + dOut;
+            else
+                oPtLin = lin + dOut;
             ptChanged = true;
 #else
             outPt = FromEdgeLin(lin + d0 + dDelta);
